@@ -27,14 +27,17 @@ def check(name, got, want):
 
 
 H = models.Hardware
-check("RTX 3060: turbo on the GPU, small on the CPU", models.recommend(H("nvidia", vram_gb=12, cores=6), "en"),
-      ("gpu", "large-v3-turbo", "small"))
+check("RTX 3060: turbo on the GPU (until tried on the user's voice), Parakeet Ultra on the CPU",
+      models.recommend(H("nvidia", vram_gb=12, cores=6), "en"), ("gpu", "large-v3-turbo", "parakeet-ultra"))
 check("GPU of unknown size (AMD on Windows): turbo", models.recommend(H("amd", cores=8), "sk")[:2],
       ("gpu", "large-v3-turbo"))
 check("1.5 GB GPU: CPU", models.recommend(H("nvidia", vram_gb=1.5, cores=8), "en")[:2], ("cpu", None))
-check("MacBook Air 2017, English: base", models.recommend(H(None, cores=2, ram_gb=8), "en"), ("cpu", None, "base"))
-check("MacBook Air 2017, Slovak: small", models.recommend(H(None, cores=2, ram_gb=8), "sk")[2], "small")
-check("2 cores, auto-detect: small", models.recommend(H(None, cores=2), "auto")[2], "small")
+check("MacBook Air 2017, English: Parakeet Ultra", models.recommend(H(None, cores=2, ram_gb=8), "en"),
+      ("cpu", None, "parakeet-ultra"))
+check("MacBook Air 2017, Slovak: Parakeet Ultra", models.recommend(H(None, cores=2, ram_gb=8), "sk")[2], "parakeet-ultra")
+check("2 cores, auto-detect: Parakeet Ultra", models.recommend(H(None, cores=2), "auto")[2], "parakeet-ultra")
+check("2 GB of memory: base (Parakeet needs about 1 GB)", models.recommend(H(None, cores=2, ram_gb=2), "en")[2], "base")
+check("1 GB of memory: tiny", models.recommend(H(None, cores=2, ram_gb=1), "en")[2], "tiny")
 
 
 def power_supply(**supplies):  # name -> (type, scope), as in /sys/class/power_supply
@@ -52,12 +55,31 @@ check("desktop with a wireless mouse: no laptop", models.has_system_battery(powe
 check("laptop battery: laptop", models.has_system_battery(power_supply(BAT0=("Battery", "System"), AC=("Mains", None))),
       True)
 check("battery without a scope: laptop", models.has_system_battery(power_supply(BAT1=("Battery", None))), True)
-check("4-core laptop, English: small", models.recommend(H(None, cores=4, laptop=True), "en")[2], "small")
-check("4-core desktop, Slovak: large-v3-turbo on the CPU", models.recommend(H(None, cores=4, ram_gb=16), "sk"),
-      ("cpu", None, "large-v3-turbo"))
-check("4 cores but 4 GB, Slovak: small", models.recommend(H(None, cores=4, ram_gb=4), "sk")[2], "small")
-check("GPU, Slovak: turbo serves the CPU too (no second download)",
-      models.recommend(H("nvidia", vram_gb=8, cores=8, ram_gb=32), "sk"), ("gpu", "large-v3-turbo", "large-v3-turbo"))
+check("4-core laptop, English: Parakeet Ultra", models.recommend(H(None, cores=4, laptop=True), "en")[2],
+      "parakeet-ultra")
+check("4-core desktop, Slovak: Parakeet Ultra on the CPU", models.recommend(H(None, cores=4, ram_gb=16), "sk"),
+      ("cpu", None, "parakeet-ultra"))
+check("4 cores and 4 GB, Slovak: Parakeet Ultra", models.recommend(H(None, cores=4, ram_gb=4), "sk")[2], "parakeet-ultra")
+check("GPU, Slovak: turbo on the GPU, Parakeet Ultra in case it can't be used",
+      models.recommend(H("nvidia", vram_gb=8, cores=8, ram_gb=32), "sk"), ("gpu", "large-v3-turbo", "parakeet-ultra"))
+
+# The models that run on transcribe.cpp: a single GGUF file each, pinned and checked.
+check("Parakeet and Canary are GGUF models", [models.is_gguf(n) for n in ("parakeet-ultra", "parakeet-v3", "canary-1b-v2",
+                                                                          "large-v3-turbo")], [True, True, True, False])
+check("only Canary must be told the language", [models.needs_language(n) for n in ("parakeet-ultra", "canary-1b-v2",
+                                                                                   "small")], [False, True, False])
+gguf_dir = TMP / "gguf-models"
+(gguf_dir / "parakeet-ultra").mkdir(parents=True)
+file = models.model_file(gguf_dir, "parakeet-ultra")
+file.write_bytes(b"\0" * 1000)
+check("a GGUF file of the wrong size is not installed", models.installed(gguf_dir, "parakeet-ultra"), False)
+with open(file, "r+b") as f:
+    f.truncate(models.GGUF["parakeet-ultra"][2])
+check("... of the pinned size it is", models.installed(gguf_dir, "parakeet-ultra"), True)
+file.unlink()  # (sparse, but not left behind)
+check("the language detector's size label", models.size_label(models.DETECTOR), "45 MB")
+check("every GGUF entry has a 64-digit checksum and a 40-digit revision",
+      all(len(sha) == 64 and len(rev) == 40 for rev, _file, _size, sha in models.GGUF.values()), True)
 check("2 GB RAM: base", models.recommend(H(None, cores=4, ram_gb=2), "sk")[2], "base")
 check("1 GB RAM: tiny", models.recommend(H(None, cores=4, ram_gb=1), "en")[2], "tiny")
 check("medium is never recommended", any("medium" in str(models.recommend(H(g, vram_gb=v, cores=c), lang))

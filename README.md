@@ -1,9 +1,10 @@
 # Voice Dictation for Linux, Windows and macOS
 
 Hold a key, talk, let go, and your words are typed into whatever app has focus. It's like
-ChatGPT's dictation, but system-wide and fully local. OpenAI's Whisper (via faster-whisper) runs on
-your own computer: the large-v3-turbo model on an NVIDIA or AMD graphics card, or a smaller model
-on the processor of any other computer. Nothing leaves your computer.
+ChatGPT's dictation, but system-wide and fully local. The speech models run on your own computer:
+OpenAI's Whisper (via faster-whisper; large-v3-turbo on an NVIDIA or AMD graphics card), or NVIDIA's
+Parakeet and Canary (via transcribe.cpp, the engine [Handy](https://github.com/cjpais/Handy) uses),
+which are several times faster on a processor. Nothing leaves your computer.
 
 - **Push-to-talk** on the numpad **Del / "."** key, **Right Ctrl** (laptops) or **Right Option**
   (Macs), or any key or key combination you choose. Or **tap** it to start and tap again to stop.
@@ -15,8 +16,15 @@ on the processor of any other computer. Nothing leaves your computer.
 - **Type while speaking** (optional): words appear about 1–2 s behind your voice
 - **Fast**: about 0.5 s from releasing the key to the finished text on an NVIDIA GPU, under 1 s on
   an AMD RX 6700 XT
-- **Runs on modest computers too**: five model sizes, from tiny (76 MB) to large-v3-turbo, picked
-  and downloaded from the menu, on the graphics card or on the processor
+- **Runs on modest computers too**: Parakeet Ultra transcribes a sentence in under a second on a
+  4-core processor, with fewer mistakes than large-v3-turbo on test sentences in English and Slovak
+  ([Accuracy and speed](#accuracy-and-speed)); ten models in all,
+  picked and downloaded from the menu, on the graphics card or on the processor
+- **Parakeet and Canary** (optional): Parakeet writes English and Slovak, even mixed in one
+  dictation, without a language setting and without ever translating; Canary has the best Slovak
+- **Comfort**: choose the microphone and see its level while you talk; copy or retype your last
+  dictations, or try the last one with another model; Esc cancels; translation (Canary); free the
+  memory when idle; `dictate.py --toggle` for your own shortcuts
 - **Large text** for low vision: a big status panel while you dictate, and a big settings window
   you can use with the keyboard alone, in the size and colours you choose
 - **Layout-proof**: works with any keyboard layout and all accents; your clipboard is restored
@@ -35,9 +43,9 @@ on the processor of any other computer. Nothing leaves your computer.
 
 ## Requirements
 **Everywhere:** a microphone, an internet connection while installing, and no administrator or
-root rights (except once for some Linux setups, below). Disk space: about 1 GB with a small model on
-the processor, about 4 GB with large-v3-turbo on an NVIDIA GPU, about 6.5 GB on an AMD GPU
-(because of ROCm).
+root rights (except once for some Linux setups, below). Disk space: about 1.5 GB with Parakeet Ultra
+on the processor, about 5 GB with large-v3-turbo on an NVIDIA GPU (and Parakeet Ultra for the
+processor), about 7 GB on an AMD GPU (because of ROCm).
 
 **Linux**
 - A desktop on x86_64 (or ARM64, processor only). GNOME on Wayland and Cinnamon on X11 are tested;
@@ -50,6 +58,9 @@ the processor, about 4 GB with large-v3-turbo on an NVIDIA GPU, about 6.5 GB on 
     installer brings its own ROCm, so no system ROCm is needed, only the kernel's standard `amdgpu`
     driver. Once, as root, your user needs access to `/dev/kfd`
     ([Troubleshooting](#troubleshooting): "AMD GPU not used").
+  - Parakeet and Canary use the graphics card through **Vulkan** instead (NVIDIA, AMD and Intel
+    alike, no CUDA or ROCm needed): the graphics driver's Vulkan support, which most desktops have
+    (Debian, Mint, LMDE: `mesa-vulkan-drivers` for AMD and Intel). Without it they run on the processor.
 - **Audio:** PipeWire (`pw-record`) or PulseAudio (`parecord`).
 - **Tools:** `curl`. `notify-send` is optional; it's used for error notifications.
 - **Wayland only:** write access to `/dev/uinput`. Most distros grant it once Steam or its udev
@@ -61,12 +72,14 @@ the processor, about 4 GB with large-v3-turbo on an NVIDIA GPU, about 6.5 GB on 
 - Windows 10 or 11, 64-bit, with an Intel or AMD processor.
 - **Graphics card (optional):** an NVIDIA GPU with a current driver, or an AMD Radeon RX 6800 / 6900,
   RX 7000 or RX 9000 series card, or a Radeon 880M / 890M / 8060S. Other graphics (Intel, other
-  AMD cards) can't run the model: it runs on the processor instead.
+  AMD cards) can't run the Whisper models: they run on the processor instead. Parakeet and Canary
+  use any graphics card with a Vulkan driver (NVIDIA, AMD, Intel).
 
 **macOS**
-- macOS 11 (Big Sur) or newer, on an Intel or Apple silicon Mac. The model runs on the processor
-  (CTranslate2, the engine underneath, has no Mac GPU support). An older Mac such as a 2017
-  MacBook Air manages the tiny and base models; see [Speech models](#speech-models).
+- macOS 11 (Big Sur) or newer, on an Intel or Apple silicon Mac. Whisper runs on the processor
+  (CTranslate2, its engine, has no Mac GPU support); Parakeet and Canary use the graphics of an Apple
+  silicon Mac (Metal). An older Mac such as a 2017 MacBook Air gets Parakeet Ultra on its processor,
+  Slovak included; see [Speech models](#speech-models).
 
 ## Install
 The installer first asks, in both languages, whether its questions, the menus and the messages
@@ -126,7 +139,7 @@ bash install.sh
 
 ### Installing without questions
 Set the answers beforehand, for example to install on many computers:
-`DICTATE_LANGUAGE=en|sk|auto`, `DICTATE_MODEL=tiny|base|small|medium|large-v3-turbo`,
+`DICTATE_LANGUAGE=en|sk|auto`, `DICTATE_MODEL=tiny|base|small|medium|large-v3-turbo|parakeet-ultra|canary-1b-v2|…`,
 `DICTATE_KEY=KP_Delete|Control_R|Alt_R|"Ctrl+Alt+D"|…`, `DICTATE_LARGE_UI=off|panel|both`,
 `DICTATE_UI_LANGUAGE=en|sk` (the first question);
 `DICTATE_NO_AUTOSTART=1` skips start-at-login (otherwise it stays as the menu's *Start at login*
@@ -153,6 +166,14 @@ last left it). On Linux and macOS:
     the next stretch wait until its language is checked (about 1.5 s), since typed words can't be
     taken back. Switching language live needs a graphics card; on the processor a dictation is
     split into languages only after you let go. For the fastest start, pick the language yourself.
+    With **Parakeet** none of this applies: it writes whichever of the two it hears, a dictation that
+    switches between them included, from the first word, and never translates (the choice here
+    then only says which language's filler words and spelling fixes apply when the text has none of
+    Slovak's letters).
+  - **Auto-detect with the language detector** (on by default): auto-detect asks VoxLingua107, a
+    45 MB language detector, instead of Whisper's own detection: on test sentences it told English
+    from Slovak right every time from 2 s of speech, in a few hundredths of a second. Canary always
+    uses it (it must be told the language: told the wrong one, it translates).
   - **Type while speaking.** Words are typed while you talk, about 1–2 s behind your voice; when
     you pause after a sentence, its last word follows within about a second, and the rest lands
     when you let go. Accuracy is the same as waiting for the whole sentence (see
@@ -167,11 +188,18 @@ last left it). On Linux and macOS:
     the words since the pause where it happened.
   - **Tap to start and stop:** whether a quick tap starts a dictation that lasts until the next
     press. Holding the key works either way.
+  - **Esc cancels a dictation:** Esc while recording throws the dictation away (it doesn't reach the
+    app either), with a short beep. Esc is taken only while a dictation records. Linux X11, Windows
+    and macOS; on Wayland the desktop alone sees the keyboard (use `dictate.py --cancel`, below).
   - **Sounds:** the beeps, on or off.
   - **Speech model:** see [Speech models](#speech-models). A model that isn't downloaded yet shows
     its size; picking it downloads it, then switches to it.
   - **Run on: graphics card / processor.** The graphics card is greyed out when there is none that
     can run the model.
+  - **Translate:** off, into English (Canary, or Whisper), or into Slovak (Canary): you speak one
+    language and the other is typed. With Parakeet it can't translate, so it types what was said.
+  - **Microphone:** the system's default, or one you pick (remembered by its name). When the picked
+    one isn't connected, the default records instead until it is back.
   - **Status pop-up while dictating:** *Automatic* (the small one, when the model runs on the
     processor), *Small*, *Large, for low vision* (the big panel, see
     [Large text](#large-text-for-low-vision)) or *Off*. It shows *Listening*, then *Transcribing…*
@@ -179,7 +207,13 @@ last left it). On Linux and macOS:
     expects (learned from the last dictations) with *About 5 s left*; far over that time it says
     *Taking longer than usual…*. So on a slow computer a long dictation is visibly still being
     worked on. The small one sits at the bottom (or top) of the screen, about the size of normal
-    text, and never takes the keyboard focus.
+    text, and never takes the keyboard focus. **Show the microphone level** (on by default) adds a
+    bar while it listens that moves with your voice: silence leaves it empty, normal speech close to
+    the microphone fills half to three quarters of it, so you see at once that it hears you (pick *Small* to
+    have the pop-up, and so the bar, on a graphics card too).
+  - **Free memory when not dictating:** never (the default), or after 5, 15 or 60 minutes: the
+    speech model leaves the graphics card's (or the computer's) memory, and the next dictation loads
+    it again while you speak (Parakeet in about half a second, Whisper in a few seconds).
   - **Large text:** whether clicking the icon opens the big settings window, and the text size and
     colours; see [Large text](#large-text-for-low-vision).
   - **Menu language · Jazyk ponúk:** English or Slovenčina for the menu, both settings windows, the
@@ -198,6 +232,18 @@ last left it). On Linux and macOS:
     model within 5 minutes, the previous program files are put back and started, and a
     notification says why (details in `update.log` in the program folder). Nothing is checked or
     installed unless you choose it. The same buttons are in both settings windows (*Updates*).
+  - **Last dictation:** *Type it again* (into the app that has the focus once the menu closes),
+    *Copy it*, and *Try it with* each other downloaded model: that model transcribes your last
+    dictation once, beside the one that runs, and its text goes on the clipboard with a notification
+    showing it. The quickest way to compare models on your own voice.
+  - **Recent dictations:** your last five dictations; clicking one copies it. They are kept in memory
+    only (never written to disk) and are gone when dictation stops; switch *Remember recent
+    dictations* off to keep none.
+  - **Compare models on your voice:** *Keep my dictations as audio for the comparison* keeps your next
+    dictations (up to 200) as audio files in the program folder; *Compare the models* then runs every
+    downloaded model on them, one at a time and at low priority, and opens a page in the web browser
+    with each recording (playable) and each model's text side by side: click the best text of each
+    row and the page counts the winners. *Delete the kept recordings* removes the audio and the page.
   - **Settings window…:** every choice above, plus the dictation key, in large print (while a
     screen reader runs, the page below opens instead).
   - **Settings in the web browser (for screen readers)…:** the same choices as a web page; see
@@ -217,30 +263,53 @@ last left it). On Linux and macOS:
   On Windows and macOS the log is `dictate.log` in the program folder.
 
 ## Speech models
-All are multilingual. Bigger models are usually more accurate and always slower; on a graphics
-card even the biggest is fast.
+Two families, each with its own engine:
+- **Whisper** (OpenAI; faster-whisper on CTranslate2): on an NVIDIA (CUDA) or AMD (ROCm) graphics
+  card, or the processor. It detects the language, can type while you speak, takes the vocabulary as
+  a hint, and translates into English. It can mistake short Slovak for English and then translate it
+  (or write it as Polish), which is what most of auto-detect's checks are about.
+- **Parakeet and Canary** (NVIDIA; Parakeet Ultra is Moondream's retrained Parakeet), on
+  [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp), the engine
+  [Handy](https://github.com/cjpais/Handy) uses, with the same model files: on any graphics card with
+  a Vulkan driver (Linux, Windows) or Metal (Apple silicon), or the processor, where they are several
+  times faster than Whisper. 25 European languages, English and Slovak among them.
+  - **Parakeet** needs no language setting: it writes what it hears, a dictation that switches
+    between English and Slovak included, and can't translate. It can type while you speak. The
+    vocabulary helps it finish a word it has started as you listed it (it can't add one). Its Slovak
+    slips lean Czech ("zajistuje" for "zaisťuje"), less so in Parakeet Ultra.
+  - **Canary** writes the best Slovak, but must be told the language (auto-detect asks the language
+    detector; told the wrong one, Canary translates), types only when you let go (this engine gives
+    no word times for it), ignores the vocabulary, and can translate either way.
 
 | Model | Download | English | Slovak | Suits |
 |---|---|---|---|---|
-| tiny | 76 MB | rough | unusable | old or slow computers, English only |
-| base | 145 MB | good | unusable | 2-core laptops (e.g. a 2017 MacBook Air), English |
-| small | 484 MB | very good | poor | computers without a graphics card, English |
+| tiny | 76 MB | rough | unusable | very little memory, English only |
+| base | 145 MB | good | unusable | very little memory, English |
+| small | 484 MB | very good | poor | rarely the best choice now: Parakeet Ultra is as fast on a processor and much better |
 | medium | 1.5 GB | excellent | fair | rarely the best choice: large-v3-turbo is as fast and much better in Slovak |
-| large-v3-turbo | 1.6 GB | excellent | very good | a graphics card; Slovak on a 4-core or faster processor |
+| large-v3-turbo | 1.6 GB | excellent | very good | a graphics card |
 | large-v3 | 3.1 GB | excellent | good in sentences | as accurate as large-v3-turbo in single sentences, but it leaves out or makes up sentences in long Slovak dictations; 1.5x slower; a graphics card |
 | large-v2 | 3.1 GB | excellent | good | slightly better English, worse Slovak, 1.5x slower; a graphics card |
+| parakeet-ultra | 0.74 GB | excellent | very good | any computer: under a second per sentence on a 4-core processor; English and Slovak mixed |
+| parakeet-v3 | 0.74 GB | excellent | good | as Parakeet Ultra, NVIDIA's original; a little less accurate |
+| canary-1b-v2 | 1.1 GB | excellent | excellent | the best Slovak; about 1.3 s per sentence on a 4-core processor; no typing while you speak |
 
 Measured word error rates and times are under [Accuracy and speed](#accuracy-and-speed).
-- **What the installer suggests:** large-v3-turbo on a graphics card with at least 2 GB of memory.
-  Without one, for English: small with 4 or more processor cores, otherwise base. For Slovak or
-  auto-detect: large-v3-turbo with 4 or more cores and 6 GB of memory (about 4 s per sentence),
-  otherwise small. Tiny or base with very little memory. On a graphics card it also downloads that
-  model for the processor, in case the card can't be used.
+- **What the installer suggests:** large-v3-turbo on a graphics card with at least 2 GB of memory
+  (it stays the suggestion there until the new models have been tried on your own voice). On the
+  processor: Parakeet Ultra, for English and Slovak alike (base or tiny with less than 3 GB of
+  memory). On a graphics card it also downloads Parakeet Ultra for the processor, in case the card
+  can't be used. It always downloads the language detector (45 MB).
+- **Updates:** a computer without a graphics card that used a Whisper model is moved to Parakeet
+  Ultra once (the installer says so; *Speech model* switches back, and later updates keep your choice).
 - **Switching:** *Speech model* in the menu or the settings window. The menu lists the model for
   where dictation runs now: switch *Run on* first to choose the other one. A dictation started
   while a model loads still records and waits for it.
 - **Live typing** starts switched off without a graphics card: repeated live passes are too heavy
-  for most processors. Switch it on in the menu to try it.
+  for most processors. With Parakeet they are light enough on a 4-core processor: switch it on in
+  the menu to try it.
+- **Comparing:** *Last dictation → Try it with* and *Compare models on your voice* (menu) show what
+  each model makes of your own dictations, side by side.
 
 ## The dictation key
 - **Defaults:** numpad **Del / "."** on keyboards with a numpad; the installer suggests **Right Ctrl**
@@ -259,6 +328,19 @@ Measured word error rates and times are under [Accuracy and speed](#accuracy-and
   `Super_R`, `F1`…`F24`, `Insert`, `Pause`, `Scroll_Lock`, `Menu`, letters and digits; Macs have no
   Pause, Scroll Lock or Menu key). On Linux a single key can be any X11 key name, such as
   `ISO_Level3_Shift` (AltGr) or `XF86Launch5`.
+- **Your own shortcuts** (and Sway, Hyprland and other desktops without app shortcuts on Wayland):
+  bind keys in the desktop's settings to these commands, which the running dictation obeys at once:
+  ```bash
+  ~/.local/share/dictate/venv/bin/python ~/.local/share/dictate/dictate.py --toggle   # start, or stop
+  ~/.local/share/dictate/venv/bin/python ~/.local/share/dictate/dictate.py --start    # as the key going down
+  ~/.local/share/dictate/venv/bin/python ~/.local/share/dictate/dictate.py --stop     # as the key going up
+  ~/.local/share/dictate/venv/bin/python ~/.local/share/dictate/dictate.py --cancel   # throw it away
+  ```
+  Push-to-talk in Sway: `bindsym --no-repeat KP_Decimal exec … --start` and
+  `bindsym --release KP_Decimal exec … --stop`; in Hyprland `bind` and `bindr`. On such a desktop the
+  tray says that it has no shortcuts for apps; typing (uinput) and the clipboard (XWayland) work as on
+  GNOME. (Windows: `%LOCALAPPDATA%\dictate\venv\Scripts\pythonw.exe … --toggle`; macOS: the program
+  folder in `~/Library/Application Support/dictate`.)
 
 ## Large text, for low vision
 Each part is switched on by itself, in the menu (*Status pop-up* and *Large text*), in the settings
@@ -321,6 +403,7 @@ window, or by the installer's last question:
 | `backend` | `"auto"` | Linux: `"wayland"` (portal + uinput) or `"x11"` (key grab + XTEST); auto picks from the session |
 | `app_id` | `"io.github.m1omg.VoiceDictationLinux"` | Linux: identity the desktop stores the shortcut under; needs a matching `<app_id>.desktop` |
 | `shortcut_id` | `"push-to-talk"` | Linux Wayland: the shortcut's name; a new key gets a name derived from it |
+| `keep_recordings` | `0` | keep the last N dictations as audio files (the menu's *Compare models on your voice* switches this on with 200) |
 
 Starting values for what the menu and the settings window choose; once a choice is made there or
 by the installer, it is kept in `state.json` and these no longer apply:
@@ -333,6 +416,13 @@ by the installer, it is kept in `state.json` and these no longer apply:
 | `device` | `"auto"` | `"auto"` (the graphics card when one works), `"gpu"` or `"cpu"` |
 | `language`, `live_typing`, `instant_typing`, `tap_to_toggle`, `sounds` | `"en"`, `true`, `false`, `true`, `true` | the menu's first choices |
 | `status_popup` | `"auto"` | the small status pop-up: `"auto"` (when the model runs on the processor), `"on"`, `"off"` |
+| `language_detector` | `"voxlingua"` | auto-detect asks the language detector; `"whisper"`: Whisper's own detection |
+| `translate` | `"off"` | `"en"` or `"sk"`: type the dictation translated (Canary both ways; Whisper into English) |
+| `microphone` | `""` | the microphone to record from, as the menu names it (`""`: the system's default) |
+| `show_level` | `true` | a microphone level bar in the status pop-up and the big panel |
+| `esc_cancels` | `true` | Esc while dictating throws the dictation away (X11, Windows, macOS) |
+| `recent_dictations` | `true` | the menu keeps the last five dictations, in memory only |
+| `unload_after_minutes` | `0` | free the model's memory after 5, 15 or 60 minutes without dictating (`0`: never) |
 | `big_panel`, `big_settings` | `false`, `false` | [large text](#large-text-for-low-vision) parts (the big panel replaces the small pop-up) |
 | `ui_scale`, `ui_colors`, `panel_position` | `2.0`, `"yellow-on-black"`, `"bottom"` | their size, colours and place |
 
@@ -353,10 +443,17 @@ key ──► recorder ──► Whisper ──► text ──► clipboard ─�
 - **The key.** The desktop or the system hands the key to dictation before any app sees it, so
   apps never receive "." or Delete. On X11 the grab is handed back immediately and the release is
   found by polling, so typing during the hold reaches the app.
-- **Speech.** faster-whisper is loaded once and stays in memory (large-v3-turbo: about 2 GB of GPU
-  memory). Loading the model per key press is what makes most dictation tools feel slow. NVIDIA
-  GPUs run CTranslate2's CUDA build, AMD GPUs its ROCm build with AMD's ROCm runtime from pip, all
-  inside the program folder; processors use int8 arithmetic.
+- **Speech.** The model is loaded once and stays in memory (large-v3-turbo: about 2 GB of GPU
+  memory; Parakeet about 1 GB), unless *Free memory when not dictating* says otherwise. Loading the
+  model per key press is what makes most dictation tools feel slow. Whisper: NVIDIA GPUs run
+  CTranslate2's CUDA build, AMD GPUs its ROCm build with AMD's ROCm runtime from pip, all inside the
+  program folder; processors use int8 arithmetic. Parakeet and Canary: transcribe.cpp (ggml) with its
+  own prebuilt library from pip, the models as 8-bit GGUF files, on Vulkan, Metal or the processor;
+  a recording over 40 s is cut at its longest pauses into pieces of at most 30 s, as Handy does.
+- **The microphone.** Recording starts when the key goes down and the high beep plays only once the
+  microphone actually delivers sound, so it never sounds ready while it isn't. The whole recording
+  reaches the model: nothing is thrown away while recording because it seemed to be silence (some
+  dictation apps drop quiet speech that way and then type nothing).
 - **Typing.** The text is put on the clipboard (on Linux also the PRIMARY selection), then the paste
   keys are pressed. This works in GUI apps and terminals alike, with every keyboard layout and
   character, which simulated typing can't manage.
@@ -392,7 +489,7 @@ key ──► recorder ──► Whisper ──► text ──► clipboard ─�
 | GNOME 48+, Wayland | **tested** (GNOME 50, CachyOS, RTX 3060) |
 | KDE Plasma 6, Wayland (Bazzite, Kubuntu, …) | should work, not yet tested |
 | Cinnamon (LMDE, Mint), XFCE, MATE, X11 | **tested** (Cinnamon 6.6, LMDE 7, RX 6700 XT) |
-| Sway, Hyprland, other wlroots | not supported yet |
+| Sway, Hyprland, other wlroots | the key through your own bindings of `dictate.py --start` / `--stop` (see [The dictation key](#the-dictation-key)); not yet tested |
 | Windows 10 / 11 | automated tests pass on GitHub's Windows Server 2025 machines; not yet tried by a person; NVIDIA and AMD graphics not yet tested |
 | macOS 11+ | automated tests pass on GitHub's macOS 15 machines (Intel and Apple silicon); not yet tried by a person |
 
@@ -477,6 +574,32 @@ Seconds per ~9 s English sentence (a Slovak one takes up to 40 % longer):
 A 2-core laptop such as a 2017 MacBook Air hasn't been measured yet; expect it to be slower than
 these. `tests/bench_asr.py MODEL --cpu` measures any machine.
 
+**Parakeet and Canary against Whisper, all on the same processor** (a 4-core Xeon at 2.1 GHz, the
+machine of the table above; `tests/bench_asr.py`'s 15 English and 30 Slovak FLEURS sentences, the same
+scoring; Whisper in int8, Parakeet and Canary in 8-bit GGUF, 2026-12-01):
+
+| Model | English | Slovak | Seconds per ~9 s sentence |
+|---|---|---|---|
+| large-v3-turbo (Whisper) | 3.9 % | 7.0 % | 4.3–4.5 |
+| parakeet-ultra | 1.3 % | 4.2 % | 0.7–1.0 |
+| parakeet-v3 | 1.6 % | 6.2 % | 0.6–0.8 |
+| canary-1b-v2 | 3.2 % | 2.8 % | 1.3–1.6 |
+
+- **Dictations that switch language** (10 of them, an English and a Slovak sentence 0.5 s apart, one
+  pass each): Parakeet Ultra 4.7 % of the words wrong, Parakeet v3 7.2 %, without any language
+  setting; Whisper and Canary with one language per dictation 55 % and 57 % (the other sentence comes
+  out translated). Parakeet can lose a word or two right where the language changes.
+- **Language detection**, English or Slovak, by the time it has heard this much speech: the
+  VoxLingua107 detector 42/45 right at 1 s (3 Slovak taken for English), 43/45 at 1.5 s, 45/45 from
+  2 s, in 16–40 ms; Whisper's own (`tests/bench_detect.py`, 15 + 15 sentences) 25/30 at 1 s (13 of
+  15 Slovak confidently wrong at 0.5 s), 30/30 from 1.5 s.
+- **Handy's measurements** (its model catalog: the whole FLEURS test set, Vulkan on a Ryzen 7 4750U's
+  integrated graphics) rank them the same way in Slovak: Canary 6.8 %, Parakeet Ultra 7.8 %, Parakeet
+  v3 10.2 %, large-v3-turbo 10.2 % (its text normalisation counts more as wrong than ours).
+- Read sentences aren't your dictation: Slovak fine-tunes of Whisper also did better on FLEURS, and
+  worse in real dictation. *Last dictation → Try it with* and *Compare models on your voice* (menu)
+  measure what matters. Speeds on Vulkan graphics cards haven't been measured yet.
+
 Reproduce with the scripts in `tests/`. They need no microphone, windows or user:
 ```bash
 python3 tests/fetch_fleurs.py                                  # ~27 MB of test sentences
@@ -489,7 +612,8 @@ python3 tests/fetch_fleurs.py                                  # ~27 MB of test 
 `~/Library/"Application Support"/dictate/venv/bin/python`.)
 
 ## Languages
-- Whisper itself knows about 100 languages.
+- Whisper itself knows about 100 languages; Parakeet and Canary 25 European ones (Czech, German,
+  Polish, Hungarian, ... besides English and Slovak).
 - The menu offers English and Slovak, and auto-detect chooses between those two. To change the
   pair, edit `LANGUAGES` and `AUTO_LANGUAGES` near the top of `dictate.py`.
 - The program itself speaks English or Slovak: the installers, the menu, both settings windows, the
@@ -565,7 +689,17 @@ python3 tests/fetch_fleurs.py                                  # ~27 MB of test 
   the language instead of auto-detect.
 - **Slow on an older computer.** Pick a smaller model in the menu; tiny and base are fine for
   English.
-- **GPU memory.** About 2 GB stays reserved while it runs. Use *Stop dictation* before a heavy game.
+- **GPU memory.** About 2 GB stays reserved while it runs (Parakeet about 1 GB). Use *Stop dictation*
+  before a heavy game, or *Free memory when not dictating*.
+- **Parakeet or Canary runs on the processor although you have a graphics card.** They use Vulkan
+  (Metal on Apple silicon Macs): `--check` lists the devices they found (*its graphics devices*).
+  None on Linux: install the driver's Vulkan support (Debian, Mint, LMDE: `sudo apt install
+  mesa-vulkan-drivers` for AMD and Intel; NVIDIA's driver brings its own), then restart dictation.
+- **Esc doesn't cancel.** On Wayland only the desktop sees the keyboard; bind a key of your own to
+  `dictate.py --cancel` ([The dictation key](#the-dictation-key)). Elsewhere check *Esc cancels a
+  dictation* in the menu.
+- **The level bar stays empty while you talk.** The microphone hears nothing: check the headset's mute
+  switch and the input device (the menu's *Microphone*, and the system's sound settings).
 
 ## Uninstall
 **Linux**
@@ -603,7 +737,13 @@ tccutil reset All io.github.m1omg.VoiceDictationLinux   # forget its permissions
 - The microphone stream exists only while the key is held. GNOME and macOS show their microphone
   indicator then.
 - Logs contain timings, never your words (unless you run with `-v`).
-- Nothing is saved except your settings and choices.
+- Nothing is saved except your settings and choices. *Recent dictations* are kept in memory only and
+  are gone when dictation stops. Recordings are kept only while you switch *Keep my dictations as
+  audio* on (in the program folder, readable by you alone), and the comparison page made from them is
+  deleted with them.
+- The models come from Hugging Face: Whisper from Systran's and Dropbox's repositories, Parakeet,
+  Canary and the language detector from Handy's (`handy-computer/…-gguf`, pinned versions whose
+  checksums are checked).
 
 ## Setting it up with Claude Code
 Open a terminal in the downloaded folder, run `claude`, and say *"set up dictation on this
@@ -616,5 +756,10 @@ verify it, with as little of your time and typing as possible.
 [whisper-streaming](https://github.com/ufal/whisper_streaming), [jeepney](https://gitlab.com/takluyver/jeepney),
 [python-xlib](https://github.com/python-xlib/python-xlib), [pystray](https://github.com/moses-palmer/pystray),
 [python-sounddevice](https://github.com/spatialaudio/python-sounddevice) (PortAudio), [PyObjC](https://github.com/ronaldoussoren/pyobjc),
-[Pillow](https://github.com/python-pillow/Pillow), [psutil](https://github.com/giampaolo/psutil), [uv](https://github.com/astral-sh/uv).
+[Pillow](https://github.com/python-pillow/Pillow), [psutil](https://github.com/giampaolo/psutil), [uv](https://github.com/astral-sh/uv),
+[transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) and [Handy](https://github.com/cjpais/Handy)'s GGUF
+conversions of NVIDIA's [Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) and
+[Canary 1B v2](https://huggingface.co/nvidia/canary-1b-v2) (CC BY 4.0), Moondream's
+[Parakeet Ultra](https://huggingface.co/moondream/parakeet-ultra) (CC BY 4.0) and SpeechBrain's
+[VoxLingua107 language detector](https://huggingface.co/speechbrain/lang-id-voxlingua107-ecapa) (Apache 2.0).
 Benchmarks use Google's FLEURS dataset (CC BY 4.0).

@@ -74,7 +74,8 @@ sw_vers; uname -m; sysctl -n machdep.cpu.brand_string hw.physicalcpu hw.memsize
 | AMD RX 6000 or newer on Linux (gfx103x, gfx110x, gfx115x, gfx120x) | large-v3-turbo on ROCm, live typing available; ~3.5 GB more download |
 | AMD on Windows | only gfx1030 (RX 6800/6900), gfx1100-1102 (RX 7000), gfx1150/1151, gfx1200/1201 (RX 9000): no `HSA_OVERRIDE_GFX_VERSION` there; others run on the processor |
 | AMD, but `/dev/kfd` not accessible (Linux) | user adds the udev rule (README → Troubleshooting); works at once |
-| No usable GPU (Intel, older AMD, Mac, none) | processor: see "Choosing a model" |
+| No usable GPU (Intel, older AMD, Mac, none) | processor: Parakeet Ultra (see "Choosing a model") |
+| Vulkan driver (`--check`: "its graphics devices") | Parakeet and Canary can use the graphics card, any vendor |
 | Neither `pw-record` nor `parecord` (Linux) | user installs one. Debian/LMDE: `sudo apt install pipewire-bin` or `pulseaudio-utils`. Bazzite already has PipeWire. |
 | `/dev/uinput` not writable (Wayland only) | user adds a udev rule (README → Troubleshooting) and reboots |
 
@@ -91,9 +92,14 @@ FLEURS sentence; README → Accuracy and speed has the per-OS numbers):
 | small | 4.5 % | 34 % | 1.7–2.1 s |
 | medium | 3.2 % | 15 % | 3.8–4.8 s |
 | large-v3-turbo | 3.9 % | 7.0 % | 3.9–4.0 s |
+| parakeet-ultra (transcribe.cpp, Q8_0) | 1.3 % | 4.2 % | 0.7–1.0 s |
+| parakeet-v3 | 1.6 % | 6.2 % | 0.6–0.8 s |
+| canary-1b-v2 | 3.2 % | 2.8 % | 1.3–1.6 s |
 
-English is fine from base up; Slovak needs large-v3-turbo (small gets a third of the words wrong).
-Offer the trade-off to the user: speed or accuracy. A 2-core laptop (2017 MacBook Air) hasn't been
+Parakeet Ultra is the processor's suggestion for English and Slovak (base or tiny below 3 GB of memory).
+The user chose (2026-12-01) to keep large-v3-turbo on graphics cards until the new models were tried
+on their own voice; an install without a GPU that ran a Whisper model is moved to Parakeet Ultra once
+(`state.json` "parakeet_offered"). Offer the trade-off to the user: speed or accuracy. A 2-core laptop (2017 MacBook Air) hasn't been
 measured and will be slower; `tests/bench_asr.py MODEL --cpu` measures it on their machine.
 
 ## 3. Install
@@ -132,7 +138,7 @@ python3 tests/fetch_fleurs.py
 $D/venv/bin/python tests/bench_asr.py           # GPU targets: en ~4 % WER, sk ~6-7 %, ~0.35-0.5 s per sentence
 $D/venv/bin/python tests/bench_live.py          # GPU targets: live WER ≈ one-shot; first words ~2 s (en)
 for t in unit_keys unit_models unit_audio unit_portability unit_windows unit_macos unit_topbar unit_setup unit_paster unit_switch \
-         unit_capture unit_login unit_i18n unit_popup unit_websettings unit_update unit_languages
+         unit_capture unit_login unit_i18n unit_popup unit_websettings unit_update unit_languages unit_engines unit_comfort
 do $D/venv/bin/python tests/$t.py; done
 dbus-run-session -- $D/venv/bin/python tests/unit_tray.py
 XVFB=… $D/venv/bin/python tests/x11_paste.py   # X11 desktops: key grab, combinations, repeats, paste, clipboard
@@ -206,11 +212,13 @@ input, `windows_paste.py`, and `e2e_desktop.py` / `e2e_x11.py`. It is started by
     `XDG_CURRENT_DESKTOP` contains KDE, and re-test.
   - `/dev/uinput` is usually writable on Bazzite (Steam udev rules).
 - **wlroots (Sway, Hyprland):**
-  - There's no GlobalShortcuts portal. The cleanest port is to bind the key in the compositor
-    (`bindsym --release` exists in Sway, `bindr` in Hyprland) to a tiny client that tells the
-    daemon "press" or "release" over a Unix socket. Feed those into `Controller.emit`, the same
-    path the portal uses.
-  - Typing through uinput and the XWayland clipboard should work as on GNOME.
+  - There's no GlobalShortcuts portal: `PortalShortcut` sees UnknownMethod/UnknownInterface, emits
+    `no_shortcuts` and stops retrying; the tray tells the user to bind a key to `dictate.py --toggle`.
+  - Push-to-talk: `bindsym --no-repeat KEY exec … --start` and `bindsym --release KEY exec … --stop`
+    (Hyprland: `bind`, `bindr`). `control.py` sends a datagram to `RUNTIME_DIR/dictate-control`
+    (`ControlServer`, mode 0600); dictate.py hands these flags over before importing numpy, so a
+    binding answers at once. They reach `Controller.handle("remote", …)`: start/stop are press/release.
+  - Typing through uinput and the XWayland clipboard should work as on GNOME. Untested.
 - **Windows** (`windows.py`, ctypes only):
   - The key: a `WH_KEYBOARD_LL` hook on its own thread. Numpad Del is scan code 0x53 without the
     extended flag (the Delete key has it). The callback only decides and queues; Windows silently
@@ -492,6 +500,58 @@ input, `windows_paste.py`, and `e2e_desktop.py` / `e2e_x11.py`. It is started by
   - No vocabulary hints on windows shorter than 2 s (Whisper echoes them).
   - Earlier, simpler variants were clearly worse (Slovak WER 15.9 %, invented words). Re-run
     `tests/bench_live.py` after any change.
+- **Parakeet, Canary and the language detector** (`cppmodels.py`, 2026-12-01, the user's wish after
+  trying Handy): transcribe.cpp (`transcribe-cpp` from PyPI, 0.5.2: CPU + Vulkan on Linux and Windows,
+  Metal on Apple silicon, CPU on Intel Macs; CUDA is "planned" upstream) runs the same GGUF files Handy
+  downloads (`models.GGUF`: repository, revision, file, size and sha256 pinned from Handy's catalog;
+  `models.download` checks the checksum). `Transcriber.kind` is "whisper", "parakeet" or "canary";
+  `run()` dispatches (`_run_cpp`: over 40 s cut at the longest pauses into pieces of at most 30 s, as
+  Handy does) and returns faster-whisper-like segments (`cppmodels.segments_of`).
+  - Parakeet (`writes_language`): no language is decided; the Worker skips detection (`auto` is False
+    for it) and takes the text's language from `looks_slovak` (`Worker.written_in`) for fillers and
+    spelling fixes. Mixed English/Slovak dictations come out in one pass (FLEURS pairs: Ultra 4.7 %,
+    v3 7.2 %; Whisper or Canary with one language 55-57 %). It can't translate. Word and token times
+    (`timestamps="token"`): live and instant typing work. `vocabulary` is phrase boosting there (an
+    Aho-Corasick bonus on a term the model started; it can't invent a word). Slips lean Czech.
+  - Canary (`models.needs_language`): told the wrong language it translates fluently, so it always
+    uses the detector; no word times in this port, so `types_live` is False (no live passes, the
+    menu greys *Type while speaking*); no vocabulary; translation both ways (`cfg.translate`, the
+    menu's Translate; Whisper does into English with `task="translate"`). In the newer transcription
+    its parts go in the detector's languages: `_better_language` (confidence) is Whisper-only.
+  - The detector (`models.DETECTOR`, VoxLingua107 ECAPA, 45 MB, CPU, ~20-40 ms) decides auto mode for
+    Whisper too while the menu's "Auto-detect with the language detector" is on (the default, the
+    user's choice): `detect()` hears `speech_only()` (VAD, at most 30 s), `shares()` a stretch itself.
+    FLEURS: 42/45 at 1 s of speech, 43/45 at 1.5 s, 45/45 from 2 s (Whisper: 25/30 at 1 s). Missing or
+    broken: Whisper's own. ModelSwitch downloads it when needed; the installers always do.
+  - Sound-alikes need Whisper's forced alignment: skipped for Parakeet and Canary.
+  - GPU: `gpu_for(name)` per engine (`gpu_whisper`: CT2 CUDA/ROCm; `gpu_cpp`: `cppmodels.gpus()`, Vulkan
+    or Metal devices, discrete first, llvmpipe ignored). Vulkan speed on the user's RTX 3060 and RX 6700
+    XT is not measured yet; CPU numbers are in "Choosing a model".
+  - `tests/unit_engines.py` (stand-in sessions and engine; a real pass on noise when a Parakeet model is
+    installed); `tests/bench_asr.py parakeet-ultra --cpu` works as for Whisper.
+- **Menu features of 2026-12-01** (each switchable, as the user asked; `tests/unit_comfort.py`):
+  - *Microphone*: `MICROPHONES` (pw-dump's Audio/Source nodes, pactl's sources without monitors,
+    PortAudio's inputs of the default host API), read in the background at most every 5 s; the
+    recorder gets `--target`/`--device`/a PortAudio index; a chosen one that isn't connected records
+    from the default (`Microphones.usable`). *Show the microphone level*: `Recorder.level()` (RMS of
+    the last 0.1 s, -55..0 dBFS) sent by the controller's tick at most every 0.1 s
+    (`TopBar.show_level`) as the panel's "bar" while listening.
+  - *Esc cancels*: `arm_escape(on)` on the key's thread while a dictation records: X11 grabs plain Esc
+    on the root window (woken through a pipe), Windows' hook and macOS's tap swallow it; not on
+    Wayland (binding Esc in the portal would take it from every app): `dictate.py --cancel` there.
+  - *Last dictation* / *Recent dictations*: `Worker.recent` (5, memory only, never logged) and
+    `Worker.last` (the audio); *Try it with* loads a second `Transcriber` beside the running one for one
+    pass (`_retry`, on the worker thread), then frees it; the text goes on the clipboard
+    (`PasteItem.copy_only`) and into the recent list.
+  - *Free memory when not dictating* (`unload_after_minutes`): `Worker._unload_due`/`_unload` free the
+    model; the next `begin()` asks for it again while the recording goes on.
+  - *Compare models on your voice*: the switch keeps up to 200 recordings (`KEEP_FOR_COMPARISON`);
+    `dictate.py --compare` (`compare.py`, low priority) runs every installed model on them and opens
+    `APP_DIR/comparison.html` (texts side by side, recordings playable, click the best, the page counts).
+- **Handy's "beep but no text"** (the user's experience with it): Handy drops non-speech frames while
+  recording (Silero at 0.3), opens the microphone per press, and restores the clipboard after a fixed
+  delay (its #502, #1165, #1899). Dictate keeps the whole recording, beeps only on the first audio,
+  and on X11 knows when the app took the text: keep it that way.
 - **Vocabulary and spelling fixes.** `vocabulary` goes to every pass as faster-whisper `hotwords` (a
   prompt), so Whisper also writes those words for similar sounds: on the user's recordings
   "CachyOS" took "kešu" (Slovak cashew) and "cashew nuts" ("Cachy Orešky", "CachyOS nuts").

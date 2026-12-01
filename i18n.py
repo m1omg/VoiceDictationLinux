@@ -76,6 +76,79 @@ SK: dict[str, str] = {
     "Settings in the web browser (for screen readers)…": "Nastavenia vo webovom prehliadači (pre čítačky obrazovky)…",
     "Open settings file": "Otvoriť súbor nastavení",
     "Stop dictation": "Ukončiť diktovanie",
+    # --- Parakeet, Canary, the language detector and the newer menu items ---
+    "fast, excellent English, very good Slovak, also mixed in one dictation":
+        "rýchly, výborná angličtina, veľmi dobrá slovenčina, aj zmiešané v jednom diktáte",
+    "fast, excellent English, good Slovak (NVIDIA's original of Parakeet Ultra)":
+        "rýchly, výborná angličtina, dobrá slovenčina (pôvodný model od NVIDIA, z ktorého vznikol Parakeet Ultra)",
+    "the best Slovak; types when you let go, not while you speak; can translate":
+        "najlepšia slovenčina; píše až po pustení klávesu, nie počas hovorenia; vie prekladať",
+    "Auto-detect with the language detector (faster, more reliable)":
+        "Rozpoznávať jazyk samostatným detektorom (rýchlejšie, spoľahlivejšie)",
+    "Type while speaking (not with Canary)": "Písať počas hovorenia (nie s Canary)",
+    "Esc cancels a dictation": "Esc zruší diktát",
+    "Esc cancels a dictation (not on Wayland)": "Esc zruší diktát (nie vo Waylande)",
+    "Translate": "Prekladať",
+    "Translate: off": "Prekladať: nie",
+    "Translate into English": "Prekladať do angličtiny",
+    "Translate into Slovak": "Prekladať do slovenčiny",
+    "Off: type what was said": "Nie: písať, čo bolo povedané",
+    "Into English (Canary, Whisper)": "Do angličtiny (Canary, Whisper)",
+    "Into Slovak (Canary)": "Do slovenčiny (Canary)",
+    "Microphone": "Mikrofón",
+    "Microphone: {name}": "Mikrofón: {name}",
+    "System default": "Predvolený v systéme",
+    "system default": "predvolený v systéme",
+    "{name} (not connected: the default is used)": "{name} (nepripojený: použije sa predvolený)",
+    "Show the microphone level": "Ukazovať úroveň mikrofónu",
+    "Free memory when not dictating": "Uvoľniť pamäť, keď sa nediktuje",
+    "Free memory when not dictating: {when}": "Uvoľniť pamäť, keď sa nediktuje: {when}",
+    "Never": "Nikdy",
+    "After 5 minutes": "Po 5 minútach",
+    "After 15 minutes": "Po 15 minútach",
+    "After an hour": "Po hodine",
+    "Last dictation": "Posledný diktát",
+    "Type it again": "Napísať ho znova",
+    "Copy it": "Skopírovať ho",
+    "Try it with {model}": "Vyskúšať ho s modelom {model}",
+    "Recent dictations": "Posledné diktáty",
+    "Remember recent dictations (in memory only, until dictation stops)":
+        "Pamätať si posledné diktáty (iba v pamäti, kým diktovanie beží)",
+    "Copy: {time} {text}": "Skopírovať: {time} {text}",
+    "Compare models on your voice": "Porovnať modely na vašom hlase",
+    "Keep my dictations as audio for the comparison": "Uchovávať moje diktáty ako zvuk na porovnanie",
+    "Compare the models on {count} recordings…": "Porovnať modely na nahrávkach (počet: {count})…",
+    "Delete the kept recordings": "Vymazať uchované nahrávky",
+    "Comparing the models on {count} recordings": "Porovnávajú sa modely na nahrávkach (počet: {count})",
+    "Each downloaded model transcribes them in turn; a page opens in the web browser when it is done.":
+        "Každý stiahnutý model ich postupne prepíše; keď to bude hotové, otvorí sa stránka vo webovom prehliadači.",
+    "The comparison could not start": "Porovnanie sa nepodarilo spustiť",
+    "The kept recordings are deleted": "Uchované nahrávky sú vymazané",
+    "{count} recordings and the comparison page.": "Nahrávky (počet: {count}) a stránka s porovnaním.",
+    "The comparison of the models is ready": "Porovnanie modelov je hotové",
+    "It opens in the web browser: {path}": "Otvára sa vo webovom prehliadači: {path}",
+    "Speech models on your voice": "Rečové modely na vašom hlase",
+    "Each row is one of your dictations, as each model writes it. Play it, then click the text that is closest "
+    "to what you said; the counts above add them up. Nothing here leaves this computer.":
+        "Každý riadok je jeden váš diktát tak, ako ho napíše každý model. Prehrajte si ho a kliknite na text, ktorý "
+        "je najbližšie tomu, čo ste povedali; počty hore ich sčítajú. Nič odtiaľto neopustí tento počítač.",
+    "Recording": "Nahrávka",
+    "Best texts so far:": "Najlepšie texty zatiaľ:",
+    "{seconds} s in all": "spolu {seconds} s",
+    "{model} heard this (it is on the clipboard):": "{model} počul toto (je to v schránke):",
+    "{model} heard nothing.": "{model} nepočul nič.",
+    "Could not try the {model} model": "Model {model} sa nepodarilo vyskúšať",
+    "the model could not be loaded": "model sa nepodarilo načítať",
+    "Cancelled: nothing is typed.": "Zrušené: nič sa nenapíše.",
+    "The speech model was freed from memory; it loads again when you dictate.":
+        "Rečový model bol uvoľnený z pamäte; načíta sa znova, keď budete diktovať.",
+    "This desktop has no keyboard shortcuts for apps: bind a key to {command} in its settings.":
+        "Toto pracovné prostredie nemá klávesové skratky pre aplikácie: v jeho nastaveniach priraďte nejakému "
+        "klávesu príkaz {command}.",
+    "This computer now uses the Parakeet Ultra model ({size}): faster and more accurate on a processor than {model}. "
+    "The menu's Speech model switches back.":
+        "Tento počítač teraz používa model Parakeet Ultra ({size}): na procesore je rýchlejší a presnejší než "
+        "{model}. Späť sa dá prepnúť v ponuke Rečový model.",
     # --- the icon's tooltip and the status pop-up ---
     "Listening…": "Počúvam…",
     "Loading the speech model…": "Načítava sa rečový model…",

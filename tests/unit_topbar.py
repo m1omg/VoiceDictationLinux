@@ -62,8 +62,12 @@ top = d.TopBar(ui)
 labels = [item.label for item in top.tray.menu]
 check("the menu exists once the icon does", bool(labels), True)
 check("it starts with the key", labels[0].startswith("Hold "), True)
-check("speech model, run-on and transcription submenus", [x.split(":")[0] for x in labels if ":" in x],
-      ["Speech model", "Run on", "Transcription"])
+check("speech model, run-on, transcription, translate, microphone and memory submenus",
+      [x.split(":")[0] for x in labels if ":" in x],
+      ["Speech model", "Run on", "Transcription", "Translate", "Microphone", "Free memory when not dictating"])
+check("... and the last and recent dictations, and the comparison of models",
+      [x for x in labels if x in ("Last dictation", "Recent dictations", "Compare models on your voice")],
+      ["Last dictation", "Recent dictations", "Compare models on your voice"])
 check("... transcription: classic by default", [x for x in labels if x.startswith("Transcription")], ["Transcription: classic"])
 cfg = d.load_config()
 d.transcription_follows_menu(cfg, ui)

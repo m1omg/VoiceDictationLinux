@@ -48,7 +48,9 @@ def state(model: WebSettings) -> dict:
             "schemes": {name: list(colours[:2]) for name, colours in bigui.SCHEMES.items()},
             "groups": {"lang": t("Language you dictate in"), "uilang": "Menu language · Jazyk ponúk",
                        "model": t("Speech model"), "device": t("Run on"), "mode": t("Transcription"), "popup": t("Status pop-up while dictating"),
-                       "pos": t("Where the pop-up shows"), "size": t("Text size"), "colours": t("Colours")},
+                       "pos": t("Where the pop-up shows"), "size": t("Text size"), "colours": t("Colours"),
+                       "translate": t("Translate"), "mic": t("Microphone"),
+                       "unload": t("Free memory when not dictating")},
             "texts": {"capture": t("Press the new dictation key, or a key combination like Ctrl+Alt+D, now. Esc cancels."),
                       "closed": t("This page has ended. Open the settings again from the Dictate menu."),
                       "close_tab": t("The browser keeps this tab open: close it with Ctrl+W (Cmd+W on a Mac).")}}

@@ -5,9 +5,31 @@ When something doesn't work, note the step and send the log (where it is is said
 
 ## Getting the version to test
 Until it is merged, the new version is on a branch. Download it as a ZIP:
-<https://github.com/m1omg/VoiceDictationLinux/archive/refs/heads/claude/admiring-volta-k5eqtk.zip>.
-It unpacks into the folder `VoiceDictationLinux-claude-admiring-volta-k5eqtk`; run the installer
-from there, as the README describes for your system.
+<https://github.com/m1omg/VoiceDictationLinux/archive/refs/heads/claude/dreamy-ride-k8c5ii.zip>.
+It unpacks into the folder `VoiceDictationLinux-claude-dreamy-ride-k8c5ii`; run the installer
+from there, as the README describes for your system. (With git: `git fetch origin
+claude/dreamy-ride-k8c5ii && git checkout claude/dreamy-ride-k8c5ii && bash install.sh`.)
+
+## Parakeet, Canary and the new menu items (2026-12, about 10 minutes, any system)
+Install over the current version as below; it keeps your choices (on a computer without a graphics
+card it moves to Parakeet Ultra once, and says so) and downloads the 45 MB language detector.
+1. `dictate.py --check`: *transcribe.cpp* is ok, and *its graphics devices* names your graphics card
+   (Vulkan) where there is one.
+2. *Speech model → parakeet-ultra* (downloads 0.74 GB): dictate a Slovak sentence, an English one, and
+   one that switches language half-way, with *Type while speaking* on and off. The log
+   (`journalctl --user -u dictate -n 30`) says `model ready: parakeet-ultra on vulkan (…)` and
+   `transcribed … in … s`.
+3. *Speech model → canary-1b-v2* (1.1 GB): the same in Slovak; *Type while speaking* is greyed out.
+   *Translate → Into English*: a Slovak sentence comes out in English. Back to *Off*.
+4. *Last dictation → Try it with large-v3-turbo*: a notification shows its text (also on the
+   clipboard). *Recent dictations* lists your last dictations; clicking one copies it.
+5. Start a dictation and press Esc (X11, Windows, macOS): nothing is typed, and Esc doesn't reach the
+   app. On Wayland bind a key to `dictate.py --cancel` instead, if you want it.
+6. *Status pop-up → Small*, then dictate: the bar under *Listening* moves with your voice.
+   *Microphone*: pick another one (if you have it), dictate, then unplug it: the default records.
+7. *Compare models on your voice → Keep my dictations as audio*; dictate as usual for a while; then
+   *Compare the models…*: a page opens with every model's text; click the best ones. Finally
+   *Delete the kept recordings*.
 
 ## Linux (GNOME on Wayland, and Cinnamon on X11)
 Install over the current version: `bash install.sh` in the unpacked folder. It keeps your settings

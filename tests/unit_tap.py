@@ -25,7 +25,7 @@ def check(name, got, want):
 
 
 class Recorder:  # three seconds of "speech" whatever happens
-    def __init__(self, emit):
+    def __init__(self, emit, device=""):
         self.t_first = 0.0
 
     def start(self):

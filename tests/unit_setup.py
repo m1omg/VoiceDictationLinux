@@ -57,9 +57,9 @@ def fresh():
 
 fresh()
 state = setup(LAPTOP, DICTATE_LANGUAGE="sk")
-check("first install, Slovak on a 4-core laptop: turbo on the processor, Right Ctrl (Mac: Right Option)",
+check("first install, Slovak on a 4-core laptop: Parakeet Ultra on the processor, Right Ctrl (Mac: Right Option)",
       (state["language"], state["cpu_model"], state["trigger"], downloads[-1]),
-      ("sk", "large-v3-turbo", "Alt_R" if d.MACOS else "Control_R", (None, "large-v3-turbo")))
+      ("sk", "parakeet-ultra", "Alt_R" if d.MACOS else "Control_R", (None, "parakeet-ultra")))
 
 
 
@@ -75,7 +75,7 @@ sys.stdin = EndedInput()
 state = setup(LAPTOP, DICTATE_LANGUAGE="sk")
 sys.stdin = open(os.devnull)
 check("the same when the terminal's input has ended (NUL on Windows)",
-      (state["cpu_model"], state["trigger"]), ("large-v3-turbo", "Alt_R" if d.MACOS else "Control_R"))
+      (state["cpu_model"], state["trigger"]), ("parakeet-ultra", "Alt_R" if d.MACOS else "Control_R"))
 
 fresh()  # an install from before the models could be chosen: a settings file, and the menu's three choices
 d.CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -83,9 +83,12 @@ d.CONFIG_PATH.write_text('model = "large-v3-turbo"\nfallback_model = "small"\n',
 d.STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
 d.STATE_PATH.write_text(json.dumps({"language": "sk", "live": False, "sounds": True}), encoding="utf-8")
 state = setup(LAPTOP)
-check("update of an older install: language, key and model kept",
+check("update of an older install without a graphics card: language and key kept, the model moves to Parakeet Ultra once",
       (state["language"], state["trigger"], state["cpu_model"], state["live"], downloads[-1]),
-      ("sk", "KP_Delete", "small", False, (None, "small")))
+      ("sk", "KP_Delete", "parakeet-ultra", False, (None, "parakeet-ultra")))
+d.UiState(d.load_config()).set(cpu_model="small")  # switched back in the menu
+state = setup(LAPTOP)
+check("... only once: switched back, a later update keeps it", state["cpu_model"], "small")
 
 d.UiState(d.load_config()).set(big_panel=True, big_settings=True)
 state = setup(LAPTOP, DICTATE_MODEL="medium")
@@ -105,13 +108,16 @@ if d.LINUX:  # any X11 key name, also those python-xlib knows only after loading
 fresh()
 state = setup(models.Hardware("nvidia", vram_gb=1.5, cores=8, ram_gb=16), "nvidia", DICTATE_LANGUAGE="en")
 check("a 1.5 GB graphics card: the processor is chosen and remembered",
-      (state.get("device"), state["cpu_model"], downloads[-1]), ("cpu", "small", (None, "small")))
+      (state.get("device"), state["cpu_model"], downloads[-1]), ("cpu", "parakeet-ultra", (None, "parakeet-ultra")))
 
 fresh()
 state = setup(models.Hardware("nvidia", vram_gb=12, cores=8, ram_gb=32), "nvidia", DICTATE_LANGUAGE="sk")
-check("a 12 GB graphics card, Slovak: one download serves both",
+check("a 12 GB graphics card, Slovak: turbo on it, Parakeet Ultra in case it can't be used",
       (state.get("device"), state["gpu_model"], state["cpu_model"], downloads[-1]),
-      (None, "large-v3-turbo", "large-v3-turbo", ("large-v3-turbo", "large-v3-turbo")))
+      (None, "large-v3-turbo", "parakeet-ultra", ("large-v3-turbo", "parakeet-ultra")))
+state = setup(models.Hardware("nvidia", vram_gb=12, cores=8, ram_gb=32), "nvidia")
+check("... an update with a graphics card keeps its models (they're tried on the user's voice first)",
+      (state["gpu_model"], state["cpu_model"]), ("large-v3-turbo", "parakeet-ultra"))
 
 # --- the model check after the questions: the dictation that runs is stopped first, so the check has
 # the graphics card to itself ---

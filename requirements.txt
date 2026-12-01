@@ -9,6 +9,9 @@ av<19
 # The voice-activity detector's runtime has no newer builds for Intel Macs; 1.19 also runs on macOS 11-12.
 onnxruntime<1.20; sys_platform == "darwin" and platform_machine == "x86_64"
 huggingface-hub>=0.30
+# Parakeet, Canary and the language detector (cppmodels.py): transcribe.cpp, the engine Handy uses, with its
+# prebuilt library (processor everywhere; Vulkan graphics cards on Linux and Windows, Metal on Apple silicon).
+transcribe-cpp==0.5.2; platform_machine in "x86_64 AMD64 aarch64 arm64"
 numpy>=2
 psutil>=5.9
 Pillow>=10

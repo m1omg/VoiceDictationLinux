@@ -33,6 +33,7 @@ import re
 import secrets
 import select
 import shutil
+import socket
 import signal
 import struct
 import subprocess
@@ -47,6 +48,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
 
+# dictate.py --toggle/--start/--stop/--cancel (a desktop's own shortcut): handed to the running dictation
+# before anything else is imported, so the shortcut answers at once (control.py).
+if __name__ == "__main__" and len(sys.argv) == 2 and sys.argv[1] in ("--toggle", "--start", "--stop", "--cancel"):
+    import control
+    sys.exit(control.main(sys.argv[1][2:]))
+
 # numpy's OpenBLAS starts a thread per processor core for every matrix product (the speech model's
 # input features) and leaves them spinning: during dictation 3 cores were busy for nothing (a 19 s
 # dictation's previews took 60 s of processor time; with one thread 17 s, and no pass got slower).
@@ -55,6 +62,7 @@ os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 
 import numpy as np  # noqa: E402
 
+import control  # noqa: E402
 import i18n  # noqa: E402
 import keys  # noqa: E402
 import models  # noqa: E402
@@ -136,6 +144,14 @@ DEFAULTS = {
     # 12.3 % of the words wrong) the English words pulled Slovak towards English spelling ("transkryptov",
     # "ďalšimi", a word left out); English is better with them (4.3 -> 3.6 %).
     "vocabulary_languages": ["en", "sk"],
+    # Starting values of the menu's newer choices (state.json keeps what is chosen there):
+    "language_detector": "voxlingua",  # auto-detect asks the VoxLingua107 detector ("whisper": Whisper's own)
+    "translate": "off",  # "en" or "sk": type the dictation translated (Canary: both ways; Whisper: into English)
+    "microphone": "",  # the microphone to record from ("": the system's default)
+    "show_level": True,  # a microphone level bar in the status pop-up and the big panel while recording
+    "esc_cancels": True,  # Esc while dictating throws the dictation away (not on Wayland)
+    "recent_dictations": True,  # the menu keeps the last dictations (in memory only) to copy or type again
+    "unload_after_minutes": 0,  # free the model's memory after this long without dictating (0: never)
     "status_popup": "auto",  # a small pop-up while dictating: "auto" (when the model runs on the processor), "on", "off"
     "big_panel": False,  # large-text mode (low vision): a big status panel while dictating (instead),
     "big_settings": False,  # clicking the tray icon opens the big settings window,
@@ -145,6 +161,10 @@ DEFAULTS = {
 }
 COLOR_SCHEMES = ("yellow-on-black", "white-on-black", "black-on-white", "black-on-yellow")
 POPUPS = ("auto", "on", "off")  # the small status pop-up (the big panel, when on, takes its place)
+DETECTORS = ("voxlingua", "whisper")
+TRANSLATIONS = ("off", "en", "sk")
+UNLOAD_MINUTES = (0, 5, 15, 60)
+KEEP_FOR_COMPARISON = 200  # dictations kept as audio while the menu's "keep recordings" is on
 
 
 def load_config() -> SimpleNamespace:
@@ -220,6 +240,13 @@ class UiState:
                           "gpu_model": cfg.model, "cpu_model": cfg.fallback_model,
                           "trigger": cfg.trigger if valid_trigger(cfg.trigger) else DEFAULTS["trigger"],
                           "popup": cfg.status_popup if cfg.status_popup in POPUPS else "auto",
+                          "detector": cfg.language_detector if cfg.language_detector in DETECTORS else "voxlingua",
+                          "translate": cfg.translate if cfg.translate in TRANSLATIONS else "off",
+                          "microphone": cfg.microphone, "level": cfg.show_level, "esc": cfg.esc_cancels,
+                          "recent": cfg.recent_dictations,
+                          "unload_after": cfg.unload_after_minutes if cfg.unload_after_minutes in UNLOAD_MINUTES else 0,
+                          "keep": cfg.keep_recordings > 0,  # keep dictations as audio, for a comparison of models
+                          "parakeet_offered": False,  # an install without a GPU was moved to Parakeet Ultra once
                           "big_panel": cfg.big_panel, "big_settings": cfg.big_settings,
                           "ui_scale": min(3.0, max(1.0, float(cfg.ui_scale))),
                           "ui_colors": cfg.ui_colors if cfg.ui_colors in COLOR_SCHEMES else "yellow-on-black",
@@ -276,6 +303,12 @@ class UiState:
             return value in POPUPS
         if key == "ui_language":
             return value in i18n.LANGUAGES
+        if key == "detector":
+            return value in DETECTORS
+        if key == "translate":
+            return value in TRANSLATIONS
+        if key == "unload_after":
+            return value in UNLOAD_MINUTES
         return True
 
     def __getattr__(self, name: str):
@@ -308,11 +341,18 @@ class UiState:
 
 def transcription_follows_menu(cfg, ui: UiState) -> None:
     """The menu's Transcription, classic or newer, is what Transcriber and Worker read in
-    cfg.classic_transcription, from the next pass on (also when the settings window changes it)."""
+    cfg.classic_transcription, from the next pass on (also when the settings window changes it); so are
+    its language detector (cfg.language_detector), Translate (cfg.translate) and keeping recordings
+    (cfg.keep_recordings: config.toml's number, or KEEP_FOR_COMPARISON while the menu's switch is on)."""
+    configured = cfg.keep_recordings
+
     def follow():
         if cfg.classic_transcription != ui.classic:
             log.info("transcription: %s", "classic" if ui.classic else "newer")
         cfg.classic_transcription = ui.classic
+        cfg.language_detector, cfg.translate = ui.detector, ui.translate
+        cfg.keep_recordings = (configured or KEEP_FOR_COMPARISON) if ui.keep else 0
+        cfg.recent_dictations, cfg.unload_after_minutes = ui.recent, ui.unload_after
     follow()
     ui.listeners.append(follow)
 
@@ -917,6 +957,9 @@ class PortalShortcut(threading.Thread):
                 return
             except Exception as e:
                 log.warning("portal: %s", e)
+                if any(name in str(e) for name in ("UnknownMethod", "UnknownInterface", "ServiceUnknown")):
+                    self.emit("no_shortcuts")  # e.g. Sway, Hyprland: dictate.py --start/--stop from their bindings
+                    return
             self.emit("key_lost")
             delay = 1.0 if time.monotonic() - started > 60 else min(delay * 2, 30)
             time.sleep(delay)
@@ -1035,12 +1078,40 @@ class X11Hotkey(threading.Thread):
     held means a shortcut, so the dictation is cancelled (the shortcut works as usual).
     """
 
+    LOCKS = (0, 0x10, 0x02, 0x12)  # NumLock (Mod2) / CapsLock (Lock) on or off
+
     def __init__(self, cfg, emit):
         super().__init__(name="x11-key", daemon=True)
         self.cfg, self.emit = cfg, emit
+        self.want_escape = False  # Esc is grabbed while a dictation records (the menu's "Esc cancels")
+        self.wake_r, self.wake_w = os.pipe()  # wakes the thread from waiting for X events
+        os.set_blocking(self.wake_w, False)  # (never blocks the controller, even if this thread has ended)
+        self.esc = 0  # Esc's keycode, once the display is open
+
+    def arm_escape(self, on: bool) -> None:
+        if on != self.want_escape:
+            self.want_escape = on
+            try:
+                os.write(self.wake_w, b"!")
+            except BlockingIOError:
+                pass
+
+    def _sync_escape(self, d, root, grabbed: bool) -> bool:
+        """Grab plain Esc on the root window while wanted (it reaches no app then), release it after."""
+        from Xlib import X, error
+        if self.want_escape == grabbed or not self.esc:
+            return grabbed
+        for mods in self.LOCKS:
+            if self.want_escape:
+                root.grab_key(self.esc, mods, True, X.GrabModeAsync, X.GrabModeAsync,
+                              onerror=error.CatchError(error.BadAccess))
+            else:
+                root.ungrab_key(self.esc, mods)
+        d.flush()
+        return self.want_escape
 
     def run(self):
-        from Xlib import X, display, error
+        from Xlib import X, XK, display, error
         from Xlib.ext import xinput
         try:
             trigger = keys.parse(self.cfg.trigger)
@@ -1049,8 +1120,11 @@ class X11Hotkey(threading.Thread):
             code = d.keysym_to_keycode(x11_keysym(trigger.key))
             if not code:
                 raise RuntimeError(f"no key on this keyboard produces {trigger.key}")
+            self.esc = d.keysym_to_keycode(XK.XK_Escape)
+            if self.esc == code:
+                self.esc = 0
             catch = error.CatchError(error.BadAccess)
-            for mods in (0, X.Mod2Mask, X.LockMask, X.Mod2Mask | X.LockMask):  # NumLock / CapsLock on or off
+            for mods in self.LOCKS:
                 root.grab_key(code, keys.x11_mask(trigger) | mods, True, X.GrabModeAsync, X.GrabModeAsync,
                               onerror=catch)
             no_repeat = not trigger.mods  # a single key (a combination's key is a typing key)
@@ -1068,10 +1142,14 @@ class X11Hotkey(threading.Thread):
         self.emit("key_ready", self.cfg.trigger)
         held = lambda keymap: keymap[code // 8] & (1 << (code % 8))
         down, before = False, None  # keys already down when the trigger went down
+        escape = False  # Esc is grabbed now
         while True:
+            escape = self._sync_escape(d, root, escape)
             if down and not d.pending_events():
-                select.select([d.fileno()], [], [], 0.02)  # a repeat wakes us at once; else poll the key
-                if d.pending_events():
+                ready = select.select([d.fileno(), self.wake_r], [], [], 0.02)[0]  # a repeat wakes us at once
+                if self.wake_r in ready:
+                    os.read(self.wake_r, 64)
+                if d.pending_events() or self.wake_r in ready:
                     continue
                 keymap = d.query_keymap()
                 if not held(keymap):
@@ -1081,8 +1159,20 @@ class X11Hotkey(threading.Thread):
                     self.emit("cancel")  # another key went down: Right Ctrl was part of a shortcut
                     before = keymap
                 continue
+            if not d.pending_events():  # wait for X, or for Esc to be grabbed or released
+                if self.wake_r in select.select([d.fileno(), self.wake_r], [], [])[0]:
+                    os.read(self.wake_r, 64)
+                    continue
+                if not d.pending_events():
+                    continue
             e = d.next_event()
-            if e.type == X.KeyPress and e.detail == code:
+            if e.type == X.KeyPress and escape and e.detail == self.esc:
+                d.ungrab_keyboard(X.CurrentTime)  # (the grab took the whole keyboard until Esc is up)
+                d.flush()
+                self.emit("escape", time.monotonic())
+                if trigger.lone_modifier:  # (Esc with Right Ctrl held isn't a shortcut of its own)
+                    before = d.query_keymap()
+            elif e.type == X.KeyPress and e.detail == code:
                 d.ungrab_keyboard(X.CurrentTime)  # let our Shift+Insert reach the app while the key is held
                 if down and no_repeat:  # a repeat: some keyboard still repeats the key
                     d.change_keyboard_control(key=code, auto_repeat_mode=X.AutoRepeatModeOff)
@@ -1114,24 +1204,112 @@ def microphone() -> str:
         return "unknown (no wpctl)"
 
 
-class Recorder:
-    """16 kHz mono float32 from the default PipeWire source, via pw-record. One per key press."""
+class Microphones:
+    """The recording devices the menu offers (its Microphone): [(id, name)], read again in the background
+    at most every few seconds, so neither a key press nor opening the menu waits for it. Linux: PipeWire's
+    sources (pw-dump; the id is the node name pw-record --target takes), else PulseAudio's (pactl; parecord
+    --device); Windows and macOS: PortAudio's input devices of the system's default kind (its name)."""
+    FRESH = 5.0
 
-    def __init__(self, emit):
+    def __init__(self):
+        self.items: list[tuple[str, str]] = []
+        self.read_at: float | None = None  # monotonic time of the last reading (None: never read)
+        self.lock = threading.Lock()
+        self.reading = False
+        self.on_change = lambda: None  # the menu shows the new list
+
+    def get(self) -> list[tuple[str, str]]:
+        """The list as last read; starts reading it again if it is older than FRESH seconds."""
+        with self.lock:
+            stale = self.read_at is None or time.monotonic() - self.read_at > self.FRESH
+            if stale and not self.reading:
+                self.reading = True
+                threading.Thread(target=self._read, name="microphones", daemon=True).start()
+            return list(self.items)
+
+    def _read(self) -> None:
+        try:
+            items = self.query()
+        except Exception as e:
+            log.debug("listing the microphones failed: %s", e)
+            items = None
+        with self.lock:
+            changed = items is not None and items != self.items
+            if items is not None:
+                self.items = items
+            self.read_at, self.reading = time.monotonic(), False
+        if changed:
+            self.on_change()
+
+    @staticmethod
+    def query() -> list[tuple[str, str]]:
+        if not LINUX:
+            with PortAudioRecorder.lock:
+                import sounddevice as sd
+                api = sd.query_devices(kind="input")["hostapi"]
+                return list(dict.fromkeys((d["name"], d["name"]) for d in sd.query_devices()
+                                          if d["max_input_channels"] > 0 and d["hostapi"] == api))
+        if shutil.which("pw-record") and shutil.which("pw-dump"):
+            nodes = json.loads(subprocess.run(["pw-dump"], capture_output=True, text=True, timeout=5).stdout or "[]")
+            found = []
+            for node in nodes:
+                props = (node.get("info") or {}).get("props") or {}
+                if node.get("type") == "PipeWire:Interface:Node" and props.get("media.class") in (
+                        "Audio/Source", "Audio/Source/Virtual") and props.get("node.name"):
+                    found.append((props["node.name"], props.get("node.description") or props.get("node.nick")
+                                  or props["node.name"]))
+            return found
+        out = subprocess.run(["pactl", "list", "short", "sources"], capture_output=True, text=True, timeout=5).stdout
+        names = [line.split("\t")[1] for line in out.splitlines() if line.count("\t") >= 1]
+        return [(name, name) for name in names if not name.endswith(".monitor")]
+
+    def usable(self, wanted: str) -> str:
+        """The device to record from: the chosen one while it is there (or while the list is unknown),
+        else the system's default ("") until it comes back."""
+        items = self.get()
+        if not wanted or self.read_at is None or any(key == wanted for key, _ in items):
+            return wanted
+        log.info("the chosen microphone is not connected; recording from the default one")
+        return ""
+
+    def name(self, key: str) -> str:
+        return next((name for k, name in self.items if k == key), key)
+
+
+MICROPHONES = Microphones()
+
+
+class Recorder:
+    """16 kHz mono float32 from the default PipeWire source (or the chosen one), via pw-record. One per
+    key press."""
+
+    def __init__(self, emit, device: str = ""):
         self.emit = emit
+        self.device = device  # Microphones' id ("": the system's default)
         self.proc = None
         self.reader = None
         self.buf = bytearray()
         self.t_first = None
 
+    def level(self) -> float:
+        """How loud the last tenth of a second was, 0-1 (a bar: -55 dBFS empty, 0 dBFS full; speech
+        close to a microphone fills about half to three quarters of it)."""
+        end = len(self.buf) // 4 * 4
+        tail = np.frombuffer(bytes(self.buf[max(0, end - RATE // 10 * 4):end]), dtype="<f4")
+        if not tail.size:
+            return 0.0
+        rms = float(np.sqrt(np.mean(tail.astype(np.float64) ** 2)))
+        return max(0.0, min(1.0, (20 * math.log10(max(rms, 1e-9)) + 55) / 55))
+
     def start(self) -> None:
         self.buf, self.t_first = bytearray(), None
         if shutil.which("pw-record"):
             command = ["pw-record", "--raw", "--rate=16000", "--channels=1", "--format=f32", "--latency=20ms",
-                       "-P", '{ application.name = "Dictate", node.description = "Dictation" }', "-"]
+                       "-P", '{ application.name = "Dictate", node.description = "Dictation" }',
+                       *([f"--target={self.device}"] if self.device else []), "-"]
         else:  # PulseAudio systems
             command = ["parecord", "--raw", "--format=float32le", "--rate=16000", "--channels=1",
-                       "--latency-msec=20", "--client-name=Dictate"]
+                       "--latency-msec=20", "--client-name=Dictate", *([f"--device={self.device}"] if self.device else [])]
         self.proc = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=C_LOCALE)
         self.reader = threading.Thread(target=self._read, args=(self.proc, self.buf), name="audio", daemon=True)
         self.reader.start()
@@ -1174,14 +1352,19 @@ class PortAudioRecorder(Recorder):
         import sounddevice as sd
         self.buf, self.t_first, self.carry, self.pos = bytearray(), None, np.zeros(0, np.float32), 0.0
         with self.lock:
+            device = None  # the default input
+            if self.device:  # the chosen one, by its name, among the devices of the default kind (WASAPI, ...)
+                api = sd.query_devices(kind="input")["hostapi"]
+                device = next((i for i, d in enumerate(sd.query_devices()) if d["name"] == self.device
+                               and d["max_input_channels"] > 0 and d["hostapi"] == api), None)
             try:
                 self.rate = RATE
                 self.proc = sd.InputStream(samplerate=RATE, channels=1, dtype="float32", latency="low",
-                                           callback=self._callback)
+                                           callback=self._callback, device=device)
             except sd.PortAudioError:
-                self.rate = float(sd.query_devices(kind="input")["default_samplerate"])
+                self.rate = float(sd.query_devices(device, kind="input")["default_samplerate"])
                 self.proc = sd.InputStream(samplerate=self.rate, channels=1, dtype="float32", latency="low",
-                                           callback=self._callback)
+                                           callback=self._callback, device=device)
             self.proc.start()
 
     def _callback(self, indata, frames, time_info, status) -> None:
@@ -1231,8 +1414,8 @@ class PortAudioRecorder(Recorder):
                 log.debug("PortAudio re-initialization failed: %s", e)
 
 
-def new_recorder(emit) -> Recorder:
-    return Recorder(emit) if LINUX else PortAudioRecorder(emit)
+def new_recorder(emit, device: str = "") -> Recorder:
+    return Recorder(emit, device) if LINUX else PortAudioRecorder(emit, device)
 
 
 ROCM_LIBS = ("_rocm_sdk_core/lib/libamdhip64.so.7",  # what CTranslate2's ROCm build links against
@@ -1309,58 +1492,176 @@ def model_dir(name: str) -> str:
 
 
 class Transcriber:
+    """The speech model dictation uses: a Whisper model (faster-whisper on CTranslate2: CUDA, ROCm or the
+    processor), or Parakeet or Canary (transcribe.cpp: Vulkan or Metal, or the processor; cppmodels.py),
+    plus the spoken-language detector when it is used. A pass returns faster-whisper's kind of segments
+    either way. kind: "whisper", "parakeet" (writes the language it hears, can't translate) or "canary"
+    (must be told the language, types when the key is up)."""
+    engine = detector = gpu_whisper = gpu_cpp = None  # (defaults also for an instance made without __init__)
+    kind, detector_failed = "whisper", False
+
     def __init__(self, cfg):
         self.cfg = cfg
-        self.model = self.batched = None
+        self.model = self.batched = None  # Whisper (faster-whisper)
+        self.engine = None  # Parakeet or Canary (cppmodels.Engine)
+        self.detector = None  # cppmodels.LanguageDetector, loaded when first needed
+        self.detector_failed = False  # it couldn't be loaded: Whisper's own detection then, if there is one
+        self.kind = "whisper"
         self.desc, self.name, self.on_cpu = "not loaded", None, False
-        self.gpu_available = None  # known after the first load: a GPU this install can use
+        self.gpu_available = None  # known after the first load: a GPU this install can use for the GPU's model
+        self.gpu_whisper = None  # CTranslate2 found a GPU (CUDA or ROCm)
+        self.gpu_cpp = None  # transcribe.cpp found one (Vulkan or Metal)
         self.ready = threading.Event()
         # hotwords are added to every 30 s window (initial_prompt only reaches the first one)
         self.hotwords = ", ".join(cfg.vocabulary) + "." if cfg.vocabulary else None
 
-    def load(self, device: str = "auto", gpu_model: str | None = None, cpu_model: str | None = None) -> None:
-        """Load the model for `device` ("auto", "gpu" or "cpu"): the GPU model in the best compute type
-        the GPU supports (GTX 10xx cards have no fast float16), else the CPU model. The previous model
-        is freed first, so two models never share the GPU's memory."""
+    @property
+    def writes_language(self) -> bool:
+        """Parakeet: no language is decided before a pass; the text is in the language that was spoken."""
+        return self.kind == "parakeet"
+
+    @property
+    def types_live(self) -> bool:
+        """Can passes type while the key is held? Canary gives no word times in transcribe.cpp."""
+        return self.engine is None or self.engine.words
+
+    @property
+    def can_translate(self) -> set[str]:
+        """The languages this model can translate into (Canary: both; Whisper: English; Parakeet: none)."""
+        if self.engine is not None:
+            return {lang for lang in AUTO_LANGUAGES if self.engine.translates and lang in self.engine.targets}
+        return {"en"} if self.model is not None and not (self.name or "").endswith(".en") else set()
+
+    def gpu_for(self, name: str | None) -> bool | None:
+        """Whether a GPU this install can use runs this model's engine (None: not known yet)."""
+        return self.gpu_cpp if models.is_gguf(name) else self.gpu_whisper
+
+    def _close(self) -> None:
+        """Free the loaded model (before another one loads: two never share the GPU's memory)."""
         self.ready.clear()
         self.model = self.batched = None
+        engine, self.engine = self.engine, None
+        if engine is not None:
+            engine.close()
         release_memory()
+
+    def unload(self) -> None:
+        """Free the model's memory (dictation idle for a while); the next dictation loads it again."""
+        self._close()
+        detector, self.detector = self.detector, None
+        if detector is not None:
+            detector.close()
+        self.desc = "not loaded"
+        release_memory()
+
+    def load(self, device: str = "auto", gpu_model: str | None = None, cpu_model: str | None = None) -> None:
+        """Load the model for `device` ("auto", "gpu" or "cpu"): the GPU model (Whisper in the best
+        compute type the GPU supports: GTX 10xx cards have no fast float16; Parakeet or Canary on the
+        first Vulkan or Metal device), else the CPU model. The previous model is freed first, so two
+        models never share the GPU's memory. If the processor's model can't load either (no
+        transcribe.cpp here, say), an installed Whisper model stands in."""
+        self._close()
         gpu_model, cpu_model = gpu_model or self.cfg.model, cpu_model or self.cfg.fallback_model
         platform, _libs = preload_gpu_libraries()
         import ctranslate2
-        from faster_whisper import BatchedInferencePipeline, WhisperModel
-        self.gpu_available = platform != "cpu" and ctranslate2.get_cuda_device_count() > 0
+        self.gpu_whisper = platform != "cpu" and ctranslate2.get_cuda_device_count() > 0
+        if self.gpu_cpp is None and (models.is_gguf(gpu_model) or models.is_gguf(cpu_model)):
+            import cppmodels
+            self.gpu_cpp = cppmodels.available() and bool(cppmodels.gpus())
+            if self.gpu_cpp:
+                log.info("graphics devices for Parakeet and Canary: %s", cppmodels.describe_gpus())
+        self.gpu_available = self.gpu_for(gpu_model)
         ladder = []
         if device != "cpu" and self.gpu_available:
-            supported = ctranslate2.get_supported_compute_types("cuda")
-            ladder += [("cuda", t, gpu_model) for t in ("float16", "int8_float16", "int8", "float32") if t in supported]
+            if models.is_gguf(gpu_model):
+                ladder.append(("gpu", None, gpu_model))
+            else:
+                supported = ctranslate2.get_supported_compute_types("cuda")
+                ladder += [("cuda", t, gpu_model) for t in ("float16", "int8_float16", "int8", "float32") if t in supported]
         supported = ctranslate2.get_supported_compute_types("cpu")
-        ladder += [("cpu", t, cpu_model) for t in ("int8", "float32") if t in supported]
+        cpu_ladder = lambda name: ([("cpu", None, name)] if models.is_gguf(name)  # noqa: E731
+                                   else [("cpu", t, name) for t in ("int8", "float32") if t in supported])
+        ladder += cpu_ladder(cpu_model)
+        if models.is_gguf(cpu_model):  # a last resort: an installed Whisper model on the processor
+            ladder += [rung for name in ("small", "base", "tiny", "large-v3-turbo") for rung in cpu_ladder(name)]
         wanted_gpu = device == "gpu" or (device == "auto" and self.gpu_available)
         for where, compute_type, name in ladder:
             if not models.installed(MODELS_DIR, name):
-                log.warning("model %s is missing or incomplete", MODELS_DIR / name)
+                if name in (gpu_model, cpu_model):
+                    log.warning("model %s is missing or incomplete", MODELS_DIR / name)
                 continue
             started = time.monotonic()
             try:
-                model = WhisperModel(model_dir(name), device=where, compute_type=compute_type,
-                                     cpu_threads=models.cpu_threads() if where == "cpu" else 0)
-                warmup = np.random.default_rng(0).standard_normal(RATE).astype(np.float32) * 0.01
-                list(model.transcribe(warmup, language="en", beam_size=1, max_new_tokens=8,
-                                      without_timestamps=True)[0])
+                if models.is_gguf(name):
+                    self._load_cpp(name, gpu=where == "gpu")
+                else:
+                    self._load_whisper(name, where, compute_type, platform)
             except Exception as e:
-                log.warning("loading %s on %s/%s failed: %s", name, where, compute_type, e)
+                log.warning("loading %s on %s failed: %s", name, where if compute_type is None else
+                            f"{where}/{compute_type}", e)
+                self._close()
                 continue
-            self.model, self.batched = model, BatchedInferencePipeline(model)
-            self.name, self.on_cpu = name, where == "cpu"
-            self.desc = f"{name} on {platform if where == 'cuda' else where}/{compute_type}"
             log.info("model ready: %s (%.1f s)", self.desc, time.monotonic() - started)
             if where == "cpu" and wanted_gpu:
                 notify(t("Dictation is running on the CPU"),
                        t("The GPU could not be used, so the {model} model runs on the processor instead.", model=name))
             self.ready.set()
             return
-        raise RuntimeError("no Whisper model could be loaded")
+        raise RuntimeError("no speech model could be loaded")
+
+    def _load_whisper(self, name: str, where: str, compute_type: str, platform: str) -> None:
+        from faster_whisper import BatchedInferencePipeline, WhisperModel
+        model = WhisperModel(model_dir(name), device=where, compute_type=compute_type,
+                             cpu_threads=models.cpu_threads() if where == "cpu" else 0)
+        warmup = np.random.default_rng(0).standard_normal(RATE).astype(np.float32) * 0.01
+        list(model.transcribe(warmup, language="en", beam_size=1, max_new_tokens=8, without_timestamps=True)[0])
+        self.model, self.batched, self.kind = model, BatchedInferencePipeline(model), "whisper"
+        self.name, self.on_cpu = name, where == "cpu"
+        self.desc = f"{name} on {platform if where == 'cuda' else where}/{compute_type}"
+
+    def _load_cpp(self, name: str, gpu: bool) -> None:
+        import cppmodels
+        path = Path(model_dir(name)) / models.source(name)[2]
+        engine = cppmodels.Engine(path, gpu=gpu, threads=models.cpu_threads())
+        try:
+            engine.run(np.random.default_rng(0).standard_normal(RATE).astype(np.float32) * 0.01, "en")
+        except Exception:
+            engine.close()
+            raise
+        self.engine, self.kind = engine, "parakeet" if engine.detects else "canary"
+        self.name, self.on_cpu = name, not gpu
+        self.desc = f"{name} on {engine.where}"
+
+    def uses_detector(self) -> bool:
+        """Is the language detector (VoxLingua107) deciding the language? For Canary always (it can't
+        tell); for Whisper when chosen in the menu (cfg.language_detector, the default)."""
+        return self.kind == "canary" or getattr(self.cfg, "language_detector", "voxlingua") == "voxlingua"
+
+    def _detector(self):
+        """The language detector, loaded on first use (on the processor; None if it isn't downloaded or
+        can't load: then Whisper's own detection, where there is one)."""
+        if self.detector is None and not self.detector_failed:
+            if not models.installed(MODELS_DIR, models.DETECTOR):
+                return None  # (ModelSwitch downloads it)
+            try:
+                import cppmodels
+                path = Path(model_dir(models.DETECTOR)) / models.source(models.DETECTOR)[2]
+                self.detector = cppmodels.LanguageDetector(path, threads=min(2, models.cpu_threads()))
+                log.info("language detector ready")
+            except Exception as e:
+                log.warning("the language detector could not be loaded: %s", e)
+                self.detector_failed = True
+        return self.detector
+
+    def _detector_shares(self, speech: np.ndarray, allowed=AUTO_LANGUAGES) -> dict[str, float] | None:
+        detector = self._detector()
+        if detector is None:
+            return None
+        try:
+            return detector.shares(speech, allowed)
+        except Exception as e:
+            log.warning("language detection failed: %s", e)
+            return None
 
     # Whisper leaves out whole sentences when one window holds a lot of speech, in Slovak: FLEURS sentences
     # joined into dictations of 34-57 s, 3 of 20 lost one or two (tests/bench_long.py), which pieces cut at
@@ -1375,12 +1676,26 @@ class Transcriber:
     LOST_RATE = 9.5
     PIECE_GAIN = 1.15
 
+    # Parakeet and Canary keep their accuracy for about 30 s in one pass; longer audio is cut at its longest
+    # pauses into pieces of at most that (as Handy does: a clip of 40 s or less stays whole).
+    CPP_WHOLE = 40.0
+    CPP_PIECE = 30.0
+
+    def translation(self, language: str | None) -> str | None:
+        """The language to translate into (the menu's Translate, cfg.translate), if this model can and the
+        dictation isn't in it already."""
+        target = getattr(self.cfg, "translate", "off")
+        return target if target != "off" and target != language and target in self.can_translate else None
+
     def run(self, audio: np.ndarray, language: str, *, words=False, prompt=None, beam_size=None,
             hotwords=True) -> list:
         """One model pass; returns the segments (with word timings if words=True). Vocabulary
         hints are left out for very short audio, where whisper tends to just echo them, and in
-        languages not in the setting vocabulary_languages."""
+        languages not in the setting vocabulary_languages. Parakeet gets the vocabulary always (it is
+        phrase boosting there, which can't make words up); it ignores the language and the prompt."""
         audio = lifted(audio)
+        if self.engine is not None:
+            return self._run_cpp(audio, language)
         hotwords = hotwords and (language is None or language in self.cfg.vocabulary_languages)
         beam_size = beam_size or (self.cfg.cpu_beam_size if self.on_cpu else self.cfg.beam_size)
         batched = len(audio) > 30 * RATE and not words
@@ -1388,14 +1703,26 @@ class Transcriber:
         opts = dict(language=language, beam_size=beam_size, vad_filter=True,
                     condition_on_previous_text=False, without_timestamps=not words, word_timestamps=words,
                     hotwords=self.hotwords if hotwords else None, initial_prompt=prompt)
+        if self.translation(language) == "en":
+            opts["task"] = "translate"
         if batched:
             opts["batch_size"] = 8
         accepted = inspect.signature(fn).parameters
         segments, _info = fn(audio, **{k: v for k, v in opts.items() if k in accepted})
         segments = list(segments)
         if (language != "en" and not words and not self.on_cpu and not self.cfg.classic_transcription
-                and len(audio) > self.PIECE_LIMIT * RATE):
+                and len(audio) > self.PIECE_LIMIT * RATE and "task" not in opts):
             return self._recover_lost(audio, language, prompt, beam_size, hotwords, segments)
+        return segments
+
+    def _run_cpp(self, audio: np.ndarray, language: str | None) -> list:
+        vocabulary = self.cfg.vocabulary or None
+        target = self.translation(language)
+        if len(audio) <= self.CPP_WHOLE * RATE:
+            return self.engine.run(audio, language, vocabulary, target)
+        segments = []
+        for start, end in split_speech(audio, self.CPP_PIECE):
+            segments += self.engine.run(audio[start:end], language, vocabulary, target, offset=start / RATE)
         return segments
 
     def _recover_lost(self, audio: np.ndarray, language: str, prompt, beam_size: int, hotwords: bool,
@@ -1462,7 +1789,7 @@ class Transcriber:
         back as copies."""
         table = {k.lower(): v for k, v in (getattr(self.cfg, "sound_alikes", None) or {}).items()
                  if isinstance(v, str) and k.strip() and v.strip()}
-        if not table or self.model is None:
+        if not table or self.model is None or self.engine is not None:  # (Parakeet, Canary: can't score a text)
             return segments
         pattern = re.compile(r"(?<![\w])(?:" + "|".join(re.escape(k) for k in sorted(table, key=len, reverse=True))
                              + r")(?![\w])", re.IGNORECASE)
@@ -1522,7 +1849,16 @@ class Transcriber:
 
     def detect(self, audio: np.ndarray, allowed=AUTO_LANGUAGES) -> tuple[str, float]:
         """The most likely of the allowed languages (whisper alone might say Czech or Polish) and
-        its share of their combined probability."""
+        its share of their combined probability. The language detector hears the recording's speech
+        (silence cut out, at most 30 s of it, as Handy does); on FLEURS it told English from Slovak
+        45/45 from 2 s of speech, 43/45 at 1.5 s, in 20-40 ms on a processor."""
+        if self.uses_detector():
+            shares = self._detector_shares(speech_only(audio), allowed)
+            if shares:
+                best = max(allowed, key=lambda lang: shares.get(lang, 0.0))
+                return best, shares.get(best, 0.0)
+        if self.model is None:  # (Canary with the detector missing, or too little speech for it)
+            return allowed[0], 0.0
         try:
             probs = dict(self.model.detect_language(audio, vad_filter=True)[2])
         except Exception as e:
@@ -1539,8 +1875,13 @@ class Transcriber:
 
     def shares(self, piece: np.ndarray, frames: int = PIECE_FRAMES, allowed=AUTO_LANGUAGES) -> dict[str, float] | None:
         """The allowed languages' shares of their combined probability for a piece of speech, padded to
-        `frames` (None: this model can't tell, e.g. an English-only one)."""
+        `frames` (None: this model can't tell, e.g. an English-only one). With the language detector:
+        its shares for the piece itself (None under half a second of it)."""
         from faster_whisper.audio import pad_or_trim
+        if self.uses_detector():
+            shares = self._detector_shares(piece, allowed)
+            if shares or self.model is None:
+                return shares
         try:
             features = self.model.feature_extractor(piece[: 8 * RATE] if frames < 3000 else piece)
             encoded = self.model.encode(pad_or_trim(features, frames))
@@ -1747,6 +2088,16 @@ def speech_total(audio: np.ndarray) -> float:
     """Seconds of actual speech in this audio (Silero VAD, without its 0.4 s of padding)."""
     from faster_whisper.vad import VadOptions, get_speech_timestamps
     return sum(s["end"] - s["start"] for s in get_speech_timestamps(audio, VadOptions(speech_pad_ms=0))) / RATE
+
+
+def speech_only(audio: np.ndarray, limit: float = 30.0) -> np.ndarray:
+    """The recording's speech joined, without its pauses, at most `limit` seconds of it (Silero VAD, as
+    padded for a pass): what the language detector hears, so a window of N seconds is N seconds of speech."""
+    from faster_whisper.vad import VadOptions, get_speech_timestamps
+    stamps = get_speech_timestamps(audio, VadOptions())
+    if not stamps:
+        return audio[: int(limit * RATE)]
+    return np.concatenate([audio[s["start"]:s["end"]] for s in stamps])[: int(limit * RATE)]
 
 
 def render_words(cfg, words, language: str, final=False) -> str:
@@ -2008,6 +2359,7 @@ class PasteItem:
     final: bool
     delete: int = 0  # instant mode: characters to delete before typing `text`
     full: str | None = None  # instant mode: the whole text of the dictation after this item
+    copy_only: bool = False  # the menu's Copy: onto the clipboard, and left there
 
 
 class Worker(threading.Thread):
@@ -2030,6 +2382,8 @@ class Worker(threading.Thread):
     # parts: -0.05 to -0.13).
     PART_ENGLISH_SURE = -0.15
 
+    RECENT = 5  # dictations the menu keeps (in memory only) to copy or type again
+
     def __init__(self, cfg, transcriber: Transcriber, paster, cues: Cues, topbar):
         super().__init__(name="transcribe", daemon=True)
         self.cfg, self.transcriber, self.paster, self.cues, self.topbar = cfg, transcriber, paster, cues, topbar
@@ -2042,18 +2396,118 @@ class Worker(threading.Thread):
         self.choice: tuple = ("auto", None, None)  # what was loaded last (or is loading)
         self.last_language: str | None = None  # of the last dictation: short ones in auto mode keep it
         self.pace: float | None = None  # seconds of work per second of audio, for the pop-up's estimate
+        self.recent: deque = deque(maxlen=self.RECENT)  # (time.time(), text, model): newest first, never saved
+        self.last: SimpleNamespace | None = None  # the last dictation's audio, mode and language: to try other models
+        self.jobs: deque = deque()  # other work for this thread: ("retry", model)
+        self.used_at = time.monotonic()  # the last dictation or load (see _unload_due)
+        self.unloaded = False  # the model was freed after a while without dictating
+        self.paste_ids = itertools.count(1_000_000)  # sessions of text typed again from the menu
 
     def want(self, choice: tuple) -> None:
         """Load this model choice once nothing is being dictated; the latest request wins. All loading
         happens on this thread, between passes, so a pass never meets a half-swapped model."""
         with self.cond:
             self.wanted = choice
+            self.unloaded = False
             self.cond.notify()
 
     def begin(self, session: Session) -> None:
         with self.cond:
             self.active = session
+            if self.unloaded:  # freed while idle: loaded again now, while this dictation records
+                log.info("loading the speech model again")
+                self.wanted, self.unloaded = self.choice, False
             self.cond.notify()
+
+    # --- the menu's last and recent dictations (memory only) ---
+    def remember(self, text: str, s: Session) -> None:
+        """Keep a dictation's text (and its audio, to try another model on) while the menu's Recent
+        dictations is on."""
+        if not getattr(self.cfg, "recent_dictations", True) or not text.strip():
+            return
+        model = getattr(self.transcriber, "name", None)
+        self.recent.appendleft((time.time(), text.strip(), model))
+        self.last = SimpleNamespace(audio=s.audio, mode=s.mode, language=s.language, model=model)
+        self.topbar.update(recent=len(self.recent))
+
+    def forget(self) -> None:
+        self.recent.clear()
+        self.last = None
+        self.topbar.update(recent=0)
+
+    def type_again(self, text: str) -> None:
+        """Type a remembered dictation into the focused app (after the menu has closed)."""
+        def paste():
+            now = time.monotonic()
+            session = Session(next(self.paste_ids), None, "en", False, sleep_offset(), t_press=now, t_release=now,
+                              language="en")
+            self.paster.put(PasteItem(text + (" " if self.cfg.trailing_space else ""), session, final=True))
+        threading.Timer(0.5, paste).start()
+
+    def copy(self, text: str) -> None:
+        """Put a remembered dictation on the clipboard (and leave it there)."""
+        session = Session(next(self.paste_ids), None, "en", False, sleep_offset(), language="en")
+        self.paster.put(PasteItem(text, session, final=True, copy_only=True))
+
+    def retry(self, name: str) -> None:
+        """Transcribe the last dictation again with another model (menu: Try it with …)."""
+        with self.cond:
+            if self.last is not None:
+                self.jobs.append(("retry", name))
+                self.cond.notify()
+
+    def _retry(self, name: str) -> None:
+        """The last dictation through `name`, loaded beside the running model for this one pass (on the
+        graphics card when its engine can use it, as the menu's Run on says), then freed. Its text goes on
+        the clipboard and into the recent dictations, and a notification shows it."""
+        last = self.last
+        if last is None:
+            return
+        other = Transcriber(self.cfg)
+        self.topbar.busy(+1)
+        try:
+            other.load(self.choice[0], name, name)
+            if other.name != name:
+                raise RuntimeError(t("the model could not be loaded"))
+            started = time.monotonic()
+            self.busy = (started, len(last.audio) / RATE)
+            language = (None if other.writes_language else last.mode if last.mode != "auto"
+                        else other.detect(last.audio)[0])
+            text = " ".join(seg.text.strip() for seg in other.run(last.audio, language))
+            language = language or self.written_in([text])
+            text = clean_text(text, self.cfg, other.translation(language) or language).strip()
+            log.info("tried the last dictation with %s: %d chars in %.2f s", other.desc, len(text),
+                     time.monotonic() - started)
+        except Exception as e:
+            log.warning("trying the last dictation with %s failed: %s", name, e)
+            notify(t("Could not try the {model} model", model=name), str(e))
+            return
+        finally:
+            self.busy = None
+            other.unload()
+            self.topbar.busy(-1)
+        if text:
+            self.recent.appendleft((time.time(), text, name))
+            self.topbar.update(recent=len(self.recent))
+            self.copy(text)
+        notify(t("{model} heard this (it is on the clipboard):", model=name) if text else
+               t("{model} heard nothing.", model=name), text[:300])
+
+    # --- freeing the model's memory while dictation isn't used ---
+    def _unload_due(self) -> bool:
+        minutes = getattr(self.cfg, "unload_after_minutes", 0)
+        return (minutes > 0 and not self.unloaded and self.transcriber.ready.is_set() and self.active is None
+                and not self.finished and not self.jobs and self.wanted is None
+                and time.monotonic() - self.used_at > minutes * 60)
+
+    def _unload(self) -> None:
+        with self.cond:  # (from here on a key press asks for the model again: begin())
+            if not self._unload_due():
+                return
+            self.unloaded = True
+        log.info("no dictation for %d minutes: the speech model's memory is freed", self.cfg.unload_after_minutes)
+        self.transcriber.unload()
+        self.topbar.update(model=None, unloaded=True)
 
     def end(self, session: Session, audio: np.ndarray, t_release: float) -> None:
         session.audio, session.t_release = audio, t_release
@@ -2075,16 +2529,26 @@ class Worker(threading.Thread):
 
     def run(self):
         while True:
+            choice = session = job = None
+            final = False
             with self.cond:
-                while not self.finished and not self._live_due() and not self._load_due():
+                while not (self.finished or self._live_due() or self._load_due() or self.jobs or self._unload_due()):
                     self.cond.wait(0.1)
                 if self._load_due():
                     choice, self.wanted = self.wanted, None
-                    session = None
-                else:
+                elif self.finished or self._live_due():
                     session, final = (self.finished.popleft(), True) if self.finished else (self.active, False)
-            if session is None:
+                elif self.jobs:
+                    job = self.jobs.popleft()
+            if choice is not None:
                 self._load(choice)
+            elif job is not None:
+                try:
+                    self._retry(job[1])
+                except Exception:
+                    log.exception("the menu's job failed")
+            elif session is None:
+                self._unload()
             elif final:
                 try:
                     if self.transcriber.ready.is_set():
@@ -2116,7 +2580,7 @@ class Worker(threading.Thread):
     def _load(self, choice: tuple) -> None:
         self.choice, self.loading = choice, time.monotonic()
         self.pace = None  # another model, or device
-        self.topbar.update(loading=True)
+        self.topbar.update(loading=True, unloaded=False)
         try:
             self.transcriber.load(*choice)
             self.topbar.update(loading=False, model_problem=None, model=self.transcriber.desc)
@@ -2127,13 +2591,21 @@ class Worker(threading.Thread):
             notify(t("Dictation can't transcribe"), problem)
         finally:
             self.loading = None
+            self.used_at = time.monotonic()
 
     def _live_due(self) -> bool:
         s = self.active
-        # On the CPU a preview-only pass (live typing off) would delay the final pass.
-        return (s is not None and s.live_ok and self.transcriber.ready.is_set()
+        # On the CPU a preview-only pass (live typing off) would delay the final pass. Canary has no
+        # word times to type live with: it transcribes once the key is up.
+        return (s is not None and s.live_ok and self.transcriber.ready.is_set() and self.transcriber.types_live
                 and (s.live or not self.transcriber.on_cpu)
                 and s.rec.seconds() - s.passed_at >= self.STEP)
+
+    @staticmethod
+    def written_in(words) -> str:
+        """The language of Parakeet's text (it decides none beforehand): Slovak when it has letters English
+        never writes. (For the fillers to drop and the spelling fixes to apply.)"""
+        return "sk" if looks_slovak(" ".join(w[2] if isinstance(w, tuple) else w for w in words)) else "en"
 
     def _live(self, s: Session) -> None:
         audio = s.rec.snapshot()
@@ -2142,10 +2614,12 @@ class Worker(threading.Thread):
         hold = False
         # Auto mode: the language can still change until a word is typed (instant mode, which takes
         # words back, and the preview without live typing keep checking for the first AUTO_SETTLED
-        # seconds of speech). After that each new stretch of speech gets a check of its own.
+        # seconds of speech). After that each new stretch of speech gets a check of its own. Parakeet
+        # decides no language: it writes the one it hears.
         speech = None
         classic = self.cfg.classic_transcription
-        if classic and s.mode == "auto" and s.language is None:  # (as on 2026-10-04: decided once, never changed)
+        auto = s.mode == "auto" and not self.transcriber.writes_language
+        if classic and auto and s.language is None:  # (as on 2026-10-04: decided once, never changed)
             heard = speech_seconds(audio)
             if heard < 1.5:
                 return
@@ -2155,11 +2629,11 @@ class Worker(threading.Thread):
             s.language, s.parts, s.settled = language, [(0.0, language)], True
             log.info("detected language: %s (%.0f%% sure after %.1f s of speech)", language, share * 100, heard)
             self.topbar.update(detected=language)
-        if s.mode == "auto" and not s.settled:
+        if auto and not s.settled:
             speech = speech_seconds(audio)
             if s.language and (s.typed or not s.live) and speech >= self.AUTO_SETTLED:
                 s.settled, speech = True, None
-        if s.mode == "auto" and s.live and not s.instant and s.typed:
+        if auto and s.live and not s.instant and s.typed:
             s.settled, speech = True, None
         if speech is not None:
             if speech < 1.5:
@@ -2180,7 +2654,7 @@ class Worker(threading.Thread):
             # Real Slovak can look like English for ~2 s. The safe mode can't take typed words back,
             # so it waits; instant mode corrects itself.
             hold = not s.instant and speech < self.AUTO_TYPE_AFTER
-        elif s.mode == "auto" and s.language and not self.transcriber.on_cpu and not classic:
+        elif auto and s.language and not self.transcriber.on_cpu and not classic:
             self._follow_language(s, audio)
         st = s.streamer
         start = st.window_start
@@ -2191,9 +2665,10 @@ class Worker(threading.Thread):
                                         beam_size=None if s.live else 1, hotwords=len(window) >= 2 * RATE)
         new = st.step(st.words_after_commit(segments, start), seconds)
         self.topbar.update(preview=st.preview)
+        written = s.language or self.written_in(st.committed + st.pending)
         if s.instant:  # what the top bar shows goes into the app at once, corrected as it changes
             if not hold:
-                self._show(s, render_words(self.cfg, st.committed + st.pending, s.language))
+                self._show(s, render_words(self.cfg, st.committed + st.pending, written))
             return
         if s.live:
             s.held += new
@@ -2203,7 +2678,7 @@ class Worker(threading.Thread):
             with self.cond:
                 if s.dropped:
                     return
-                piece = s.text.add(ready, s.language)
+                piece = s.text.add(ready, written)
                 s.held = s.held[len(ready):]
                 if piece:
                     self.paster.put(PasteItem(piece, s, final=False))
@@ -2298,6 +2773,8 @@ class Worker(threading.Thread):
                      time.monotonic() - started, len(piece) if instant or not typed_live else len(s.text.typed),
                      ", typed instantly" if instant else ", typed live" if typed_live else "")
             log.debug("text: %r", piece if instant or not typed_live else s.text.typed)
+            self.remember(piece if instant or not typed_live else s.text.typed, s)
+        self.used_at = time.monotonic()
         if instant:
             self._show(s, piece, final=True)
         elif piece or typed_live:
@@ -2312,7 +2789,8 @@ class Worker(threading.Thread):
         the languages of the whole recording's parts may overrule those the live passes used; then all
         of it is retyped."""
         audio = s.audio
-        if s.mode == "auto" and not self.cfg.classic_transcription and speech_total(audio) >= self.SHORT:
+        auto = s.mode == "auto" and not self.transcriber.writes_language
+        if auto and not self.cfg.classic_transcription and speech_total(audio) >= self.SHORT:
             parts = self.transcriber.language_parts(audio, known=s.checked)
             if any(language != self._live_language(s, (start + end) / 2 / RATE) for start, end, language in parts):
                 log.info("languages: %s after all (the whole recording); retyping", describe_parts(parts))
@@ -2327,6 +2805,8 @@ class Worker(threading.Thread):
         if len(window) >= RATE // 4 and (st.pending or silence_seconds(window[-30 * RATE:]) <= self.QUIET):
             words = st.words_after_commit(self._run(window, s.language, words=True, prompt=st.prompt(),
                                                     hotwords=len(window) >= 2 * RATE), st.window_start)
+        if s.language is None:  # Parakeet in auto mode: the text says which language it was
+            s.language = self.written_in(st.committed + words)
         return render_words(self.cfg, st.committed + words, s.language, final=True), None
 
     def _final_text(self, s: Session, typed_live: bool) -> tuple[str, str | None]:
@@ -2335,12 +2815,14 @@ class Worker(threading.Thread):
             return "", "muted"
         classic = self.cfg.classic_transcription
         speech = None if classic else speech_total(audio)
-        if s.mode == "auto" and not typed_live and classic:  # one language for all of it, as on 2026-10-04
+        tr = self.transcriber
+        auto = s.mode == "auto" and not tr.writes_language  # (Parakeet: the text says which language it was)
+        if auto and not typed_live and classic:  # one language for all of it, as on 2026-10-04
             first = s.language
-            s.language, share = self.transcriber.detect(audio)
+            s.language, share = tr.detect(audio)
             if first and first != s.language:
                 log.info("language: %s after all (%.0f%% sure on the whole recording)", s.language, share * 100)
-        elif s.mode == "auto" and not typed_live:  # nothing typed yet: the whole recording decides
+        elif auto and not typed_live:  # nothing typed yet: the whole recording decides
             first = s.language  # guessed from the first ~2 s of speech, if the live passes got that far
             parts = self.transcriber.language_parts(audio, known=s.checked)
             if len({language for _start, _end, language in parts}) > 1:  # it switches language
@@ -2355,10 +2837,10 @@ class Worker(threading.Thread):
                 log.info("language: %s as last time (only %.1f s of speech, which seemed English)", s.language, speech)
             elif first and first != s.language:
                 log.info("language: %s after all (the whole recording)", s.language)
-        elif s.language is None:
+        elif s.language is None and not (s.mode == "auto" and tr.writes_language):
             s.language = s.mode
         if typed_live:  # only the part after the last typed word is left
-            if s.mode == "auto" and not self.transcriber.on_cpu and not classic:
+            if auto and not tr.on_cpu and not classic:
                 self._follow_language(s, audio, final=True)
             st = s.streamer
             held = s.held  # words that waited for a language check: transcribed again with the rest
@@ -2371,17 +2853,22 @@ class Worker(threading.Thread):
             if len(window) >= RATE // 4 and (held or st.pending or silence_seconds(window[-30 * RATE:]) <= self.QUIET):
                 words = st.words_after_commit(self._run(window, s.language, words=True, prompt=st.prompt(),
                                                         hotwords=len(window) >= 2 * RATE), start)
+            if s.language is None:
+                s.language = self.written_in(st.committed + words)
             return s.text.add(words, s.language, final=True), None
         segments = self._run(audio, s.language, hotwords=classic or speech >= 1.0)  # below 1 s whisper may echo them
-        if s.mode == "auto" and s.language == "en" and unsure_english(segments, self.ENGLISH_SURE):
+        if auto and tr.kind == "whisper" and s.language == "en" and unsure_english(segments, self.ENGLISH_SURE):
             # Slovak taken for English is translated ("I'm trying to give the 2 check." for "Skúšam dať ten
             # dvojček") or written as it sounds in another language ("Czemu się inaczej winujesz?"), and the
             # English pass is unsure of it: written better in Slovak, it is Slovak. Classic mode too: it
             # costs one pass, only then. (Both passes with the vocabulary as any dictation gets it.)
             s.language, segments, _same = self._better_language(audio, "en", "sk", kept=segments,
                                                                  hotwords=classic or speech >= 1.0)
-        segments = self.transcriber.prefer_alikes(audio, segments)
-        text = clean_text(" ".join(seg.text.strip() for seg in segments), self.cfg, s.language)
+        segments = tr.prefer_alikes(audio, segments)
+        text = " ".join(seg.text.strip() for seg in segments)
+        if s.language is None:
+            s.language = self.written_in([text])
+        text = clean_text(text, self.cfg, tr.translation(s.language) or s.language)
         return (text, None) if text else ("", "no speech")
 
     def _final_parts(self, s: Session, audio: np.ndarray, parts: list[tuple[int, int, str]]) -> tuple[str, str | None]:
@@ -2404,7 +2891,9 @@ class Worker(threading.Thread):
         for start, end, detected in parts:
             piece = audio[start:end]
             language, same, segments = main, False, None  # (a Slovak part of a mostly Slovak one: its pass below)
-            if detected == main == "en":
+            if self.transcriber.kind != "whisper":  # Canary: its passes say nothing about the language
+                language = detected  # (told the wrong one, it translates fluently): the detector decides
+            elif detected == main == "en":
                 hints = speech_total(piece) >= 1.0
                 segments = self._run(piece, main, hotwords=hints)
                 if -math.inf < confidence(segments) < self.PART_ENGLISH_SURE:  # (-inf: nothing heard)
@@ -2525,8 +3014,8 @@ class Watchdog(threading.Thread):
 class ModelSwitch:
     """Applies the model and device chosen in the menu: a missing model is downloaded first, in a
     child process (dictate.py --download NAME), while the current one keeps working."""
-    STAND_INS = {"gpu_model": ("large-v3-turbo", "medium", "small", "base", "tiny"),
-                 "cpu_model": ("small", "base", "tiny", "large-v3-turbo", "medium")}
+    STAND_INS = {"gpu_model": ("large-v3-turbo", "parakeet-ultra", "medium", "small", "base", "tiny"),
+                 "cpu_model": ("parakeet-ultra", "small", "base", "tiny", "large-v3-turbo", "medium")}
 
     def __init__(self, ui: UiState, worker: Worker, topbar):
         self.ui, self.worker, self.topbar = ui, worker, topbar
@@ -2546,8 +3035,17 @@ class ModelSwitch:
                 missing = True
                 choice[key] = next((m for m in order if models.installed(MODELS_DIR, m)), choice[key])
         self.worker.want((choice["device"], choice["gpu_model"], choice["cpu_model"]))
+        self.detector_needed()
         if missing:
             threading.Thread(target=self._after_first_load, name="models", daemon=True).start()
+
+    def detector_needed(self) -> None:
+        """Download the language detector (45 MB) when auto-detect asks it, or Canary needs it, and it
+        isn't there (installs from before it, or a failed download)."""
+        on_gpu, name = self.target((self.ui.device, self.ui.gpu_model, self.ui.cpu_model))
+        wanted = models.needs_language(name) or (self.ui.detector == "voxlingua" and not models.is_gguf(name))
+        if wanted and not models.installed(MODELS_DIR, models.DETECTOR):
+            self.download(models.DETECTOR, "")
 
     def _after_first_load(self) -> None:
         while self.worker.choice == ("auto", None, None) or self.worker.loading or self.worker.wanted:
@@ -2564,13 +3062,17 @@ class ModelSwitch:
         return self.target((self.ui.device, self.ui.gpu_model, self.ui.cpu_model))[0]
 
     def target(self, choice: tuple) -> tuple[bool, str]:
-        """What a choice means: (on the GPU?, the model that runs)."""
+        """What a choice means: (on the GPU?, the model that runs). Whether a GPU can run the model depends
+        on its engine: CUDA or ROCm for Whisper, Vulkan or Metal for Parakeet and Canary."""
         device, gpu_model, cpu_model = choice
-        on_gpu = device != "cpu" and self.worker.transcriber.gpu_available is not False
+        gpu_for = getattr(self.worker.transcriber, "gpu_for", None)
+        usable = gpu_for(gpu_model) if gpu_for else self.worker.transcriber.gpu_available
+        on_gpu = device != "cpu" and usable is not False
         return on_gpu, gpu_model if on_gpu else cpu_model
 
     def changed(self) -> None:
         choice = (self.ui.device, self.ui.gpu_model, self.ui.cpu_model)
+        self.detector_needed()
         if self.held is not None:
             if choice == self.held:
                 return
@@ -2596,17 +3098,20 @@ class ModelSwitch:
         threading.Thread(target=self._download, args=(name, key), name="download", daemon=True).start()
 
     def _download(self, name: str, key: str) -> None:
-        notify(t("Downloading the {model} speech model", model=name),
-               t("{size}. Dictation keeps working with the current model meanwhile.", size=models.size_label(name)))
+        detector = name == models.DETECTOR  # (small, needed in the background: no notification)
+        if not detector:
+            notify(t("Downloading the {model} speech model", model=name),
+                   t("{size}. Dictation keeps working with the current model meanwhile.", size=models.size_label(name)))
         log.info("downloading the %s model", name)
         env = {**os.environ, "HF_HUB_DISABLE_PROGRESS_BARS": "1"}
         try:
             proc = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "--download", name], env=env,
                                     stdin=subprocess.DEVNULL, creationflags=NO_WINDOW, **child_streams())
-            expected = models.MODELS[name][1] * 1e6
+            expected = models.source(name)[3] if detector else models.MODELS[name][1] * 1e6
             while proc.poll() is None:
                 done = models.partial_bytes(MODELS_DIR, name) / expected
-                self.topbar.update(download=f"{name} {min(99, int(done * 100))} %")
+                if not detector:
+                    self.topbar.update(download=f"{name} {min(99, int(done * 100))} %")
                 time.sleep(1)
             ok = models.installed(MODELS_DIR, name)  # (also if a copy started before a restart finished it)
         except OSError as e:
@@ -2615,7 +3120,12 @@ class ModelSwitch:
         finally:
             with self.lock:
                 self.downloading.discard(name)
-            self.topbar.update(download=None)
+            if not detector:
+                self.topbar.update(download=None)
+        if detector:  # used from the next dictation on (or Whisper's own detection meanwhile)
+            log.info("the language detector is %s", "downloaded" if ok else "not downloaded")
+            self.worker.transcriber.detector_failed = False
+            return
         if ok:
             log.info("the %s model is downloaded", name)
             self.changed()
@@ -2715,6 +3225,10 @@ class Paster(threading.Thread):
 
     def paste(self, item: PasteItem) -> None:
         s = item.session
+        if item.copy_only:
+            if self.sel.publish(item.text, immediate=True):
+                log.info("copied %d chars to the clipboard (menu)", len(item.text))
+            return
         if s.dropped and not item.final:  # cancelled (the key was part of a shortcut): no more words
             return
         problem = None if s.id in self.diverted else self._problem(item)
@@ -2969,6 +3483,33 @@ def screen_reader_on() -> bool:
         return False
 
 
+def start_comparison() -> None:
+    """The menu's Compare the models: dictate.py --compare in a process of its own (at low priority); a
+    page opens in the browser when it is done."""
+    count = len(list(RECORDINGS_DIR.glob("*.wav"))) if RECORDINGS_DIR.is_dir() else 0
+    try:
+        subprocess.Popen([sys.executable, str(HERE / "dictate.py"), "--compare"], creationflags=NO_WINDOW,
+                         stdin=subprocess.DEVNULL, start_new_session=not WINDOWS, **child_streams())
+    except OSError as e:
+        notify(t("The comparison could not start"), str(e))
+        return
+    notify(t("Comparing the models on {count} recordings", count=count),
+           t("Each downloaded model transcribes them in turn; a page opens in the web browser when it is done."))
+
+
+def delete_recordings() -> None:
+    """The menu's Delete the kept recordings: the audio files and the comparison page made from them."""
+    removed = 0
+    for path in [*(RECORDINGS_DIR.glob("*.wav") if RECORDINGS_DIR.is_dir() else []), APP_DIR / "comparison.html"]:
+        try:
+            path.unlink()
+            removed += path.suffix == ".wav"
+        except OSError:
+            pass
+    log.info("deleted %d kept recordings", removed)
+    notify(t("The kept recordings are deleted"), t("{count} recordings and the comparison page.", count=removed))
+
+
 def open_settings_window():
     """The big settings window (bigui.py settings), a process of its own (it opens the browser page
     instead while a screen reader runs)."""
@@ -3016,6 +3557,40 @@ class StateWatcher(threading.Thread):
                 continue
             if text == "quit":
                 self.emit("quit")
+            elif text in control.COMMANDS:  # dictate.py --toggle etc. on Windows
+                self.emit("remote", text)
+
+
+class ControlServer(threading.Thread):
+    """dictate.py --toggle/--start/--stop/--cancel (control.py): datagrams on a socket in the runtime
+    folder, which only this user can reach (Linux and macOS; Windows: the command file, StateWatcher)."""
+
+    def __init__(self, emit):
+        super().__init__(name="control", daemon=True)
+        self.emit = emit
+
+    def run(self):
+        if WINDOWS:
+            return
+        path = control.socket_path()
+        try:
+            path.unlink(missing_ok=True)  # (left by a dictation that ended without cleaning up; we hold the lock)
+            sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+            sock.bind(str(path))
+            os.chmod(path, 0o600)
+        except OSError as e:
+            log.warning("dictate.py --toggle etc. won't reach this dictation: %s", e)
+            return
+        at_exit(lambda: path.unlink(missing_ok=True))
+        while True:
+            try:
+                command = sock.recv(64).decode("utf-8", "replace").strip()
+            except OSError as e:
+                log.warning("the control socket failed: %s", e)
+                return
+            if command in control.COMMANDS:
+                log.info("command: %s", command)
+                self.emit("remote", command)
 
 
 class PanelProcess:
@@ -3078,6 +3653,9 @@ class Quiet:
     def event(self, kind, text=""):
         pass
 
+    def show_level(self, level):
+        pass
+
 
 class TopBar:
     """The top-bar (tray) icon: shows ready / recording / working / problem plus the language; its
@@ -3099,7 +3677,10 @@ class TopBar:
         self.state = {"loading": True, "recording": False, "busy": 0, "key_problem": None, "model_problem": None,
                       "detected": None, "preview": "", "model": None, "download": None, "key": None,
                       "working": None,  # working: {"since": time.time(), "expected": seconds or None}
-                      "update": None}  # "checking", or the update.Check of a newer version
+                      "update": None,  # "checking", or the update.Check of a newer version
+                      "unloaded": False,  # the model was freed while idle (it loads again with a dictation)
+                      "recent": 0, "level": None}  # dictations remembered; the microphone's level (0-1) while recording
+        self.level_sent = 0.0  # when the panel last got a level
         self.on_quit = lambda: None  # set by the daemon: ends the program cleanly
         self.switch: ModelSwitch | None = None  # set by the daemon: applies model and device choices
         # After the state above: pystray builds the menu right away (Linux's tray builds it on request).
@@ -3136,6 +3717,7 @@ class TopBar:
                        t("It was not typed because {why}.", why=t(text)), True, 8),
             "muted": (t("Only silence was recorded: is the microphone muted?"), "", True, 8),
             "nothing": (t("Nothing was heard."), "", False, 3),
+            "cancelled": (t("Cancelled: nothing is typed."), "", False, 2),
             "error": (t("Dictation failed: {problem}", problem=text), "", True, 8),
         }.get(kind, (text, "", False, 3))
         self.panel_ongoing = False
@@ -3150,7 +3732,7 @@ class TopBar:
     def update(self, **changes) -> None:
         with self.lock:
             self.state.update(changes)
-        if {"download", "model", "key"} & set(changes):  # the menu shows them
+        if {"download", "model", "key", "recent"} & set(changes):  # the menu shows them
             self.tray.refresh_menu()
         if "model" in changes:  # it decides whether the automatic pop-up shows: started ahead of use
             self.panel.send(None)
@@ -3161,6 +3743,26 @@ class TopBar:
             self.state["busy"] += delta
         self.push()
 
+    LEVEL_EVERY = 0.1  # seconds between level updates sent to the pop-up (it redraws for each)
+
+    def show_level(self, level: float | None) -> None:
+        """The microphone's level while recording (the controller's tick), for the pop-up or big panel
+        only: at most every LEVEL_EVERY seconds, in steps of 5 %."""
+        if level is not None:
+            level = round(level * 20) / 20
+            if time.monotonic() - self.level_sent < self.LEVEL_EVERY:
+                return
+        with self.lock:
+            if self.state["level"] == level:
+                return
+            self.state["level"] = level
+            s = dict(self.state)
+        self.level_sent = time.monotonic()
+        if self.ui.level and self.popup_mode() != "off":
+            language = self.ui.language
+            code = f"AUTO·{s['detected'].upper()}" if language == "auto" and s["detected"] else language.upper()
+            self.push_panel(s, code)
+
     def changed(self) -> None:
         i18n.set_language(self.ui.ui_language)
         if (self.tray.on_activate is not None) != self.ui.big_settings:  # a click opens the window, or the menu
@@ -3169,16 +3771,38 @@ class TopBar:
         self.tray.refresh_menu()
         self.push()
 
-    MODEL_IDS = {name: 400 + i for i, name in enumerate(models.MODELS)}  # 499: a model of your own
+    MODEL_IDS = {name: 600 + i for i, name in enumerate(models.MODELS)}  # 699: a model of your own
+    RETRY_IDS = {name: 700 + i for i, name in enumerate(models.MODELS)}  # Last dictation > Try it with
+    MICROPHONE_IDS = 481  # 481-499: the microphones (480: the system's default)
+    RECENT_IDS = 800  # 800-809: Recent dictations
+    UNLOAD_LABELS = {0: "Never", 5: "After 5 minutes", 15: "After 15 minutes", 60: "After an hour"}
 
     def model_key(self) -> str:
         """The menu choice the model submenu changes: the GPU's model, or the CPU's."""
         return "gpu_model" if self.switch is None or self.switch.on_gpu() else "cpu_model"
 
+    def transcriber(self):
+        return self.switch.worker.transcriber if self.switch is not None else None
+
+    def gpu_usable(self) -> bool:
+        """Whether the menu offers the graphics card: one this install can use for the GPU's chosen model
+        (its engine's: CUDA/ROCm for Whisper, Vulkan/Metal for Parakeet and Canary), or not known yet."""
+        tr = self.transcriber()
+        if tr is None:
+            return True
+        gpu_for = getattr(tr, "gpu_for", None)
+        return (gpu_for(self.ui.gpu_model) if gpu_for else tr.gpu_available) is not False
+
+    def esc_supported(self) -> bool:
+        """Esc can cancel where dictation sees the keyboard: X11, Windows, macOS (not Wayland, where only
+        the desktop does, and binding Esc there would take it from every app)."""
+        return WINDOWS or MACOS or os.environ.get("XDG_SESSION_TYPE") != "wayland"
+
     def menu(self) -> list:
         M, ui = self.MenuItem, self.ui
         with self.lock:
             downloading = self.state["download"] or ""
+        tr = self.transcriber()
         current = getattr(ui, self.model_key())
         model_items = []
         for name, item_id in self.MODEL_IDS.items():
@@ -3190,21 +3814,31 @@ class TopBar:
                 note = ""
             model_items.append(M(item_id, f"{name} ({t(models.MODELS[name][2])}){note}", "radio", name == current))
         if current not in self.MODEL_IDS:
-            model_items.append(M(499, current, "radio", True))
-        gpu = self.switch is None or self.switch.worker.transcriber.gpu_available is not False
+            model_items.append(M(699, current, "radio", True))
+        gpu = self.gpu_usable()
         on_gpu = self.model_key() == "gpu_model"
         run_on = [M(410, t("Graphics card (GPU)") if gpu else t("Graphics card (none usable)"), "radio", on_gpu,
                     enabled=gpu),
                   M(411, t("Processor (CPU)"), "radio", not on_gpu)]
+        loaded = isinstance(tr, Transcriber) and tr.ready.is_set()  # (not a test's stand-in)
+        can = tr.can_translate if loaded else set(AUTO_LANGUAGES)
+        translate_title = {"off": t("Translate: off"), "en": t("Translate into English"),
+                           "sk": t("Translate into Slovak")}[ui.translate]
+        live_ok = not loaded or tr.types_live
         return [M(1, self.how_to(), enabled=False),
                 M(2, kind="separator"),
                 M(10, language_name("en"), "radio", ui.language == "en"),
                 M(11, language_name("sk"), "radio", ui.language == "sk"),
                 M(12, language_name("auto"), "radio", ui.language == "auto"),
+                M(13, t("Auto-detect with the language detector (faster, more reliable)"), "check",
+                  ui.detector == "voxlingua", enabled=not loaded or tr.kind == "whisper"),
                 M(3, kind="separator"),
-                M(20, t("Type while speaking"), "check", ui.live),
-                M(23, t("Instantly, correcting itself as it goes"), "check", ui.instant, enabled=ui.live),
+                M(20, t("Type while speaking") if live_ok else t("Type while speaking (not with Canary)"), "check",
+                  ui.live, enabled=live_ok),
+                M(23, t("Instantly, correcting itself as it goes"), "check", ui.instant, enabled=ui.live and live_ok),
                 M(22, t("Tap to start and stop"), "check", ui.tap),
+                M(26, t("Esc cancels a dictation") if self.esc_supported() else t("Esc cancels a dictation (not on Wayland)"),
+                  "check", ui.esc and self.esc_supported(), enabled=self.esc_supported()),
                 M(21, t("Sounds"), "check", ui.sounds),
                 M(4, kind="separator"),
                 M(40, t("Speech model: {model}", model=current), children=model_items),
@@ -3213,25 +3847,78 @@ class TopBar:
                     M(450, t("Classic: one language per dictation, faster"), "radio", ui.classic),
                     M(451, t("Newer: a dictation may switch between English and Slovak, slower"), "radio",
                       not ui.classic)]),
+                M(46, translate_title, children=[
+                    M(460, t("Off: type what was said"), "radio", ui.translate == "off"),
+                    M(461, t("Into English (Canary, Whisper)"), "radio", ui.translate == "en",
+                      enabled="en" in can or ui.translate == "en"),
+                    M(462, t("Into Slovak (Canary)"), "radio", ui.translate == "sk",
+                      enabled="sk" in can or ui.translate == "sk")]),
+                M(48, t("Microphone: {name}", name=MICROPHONES.name(ui.microphone) if ui.microphone
+                        else t("system default")), children=self.microphone_items()),
                 M(43, t("Status pop-up while dictating"), children=[
                     M(430, t("Automatic: small, when the model runs on the processor"), "radio",
                       not ui.big_panel and ui.popup == "auto"),
                     M(431, t("Small"), "radio", not ui.big_panel and ui.popup == "on"),
                     M(432, t("Large, for low vision"), "radio", ui.big_panel),
-                    M(433, t("Off"), "radio", not ui.big_panel and ui.popup == "off")]),
+                    M(433, t("Off"), "radio", not ui.big_panel and ui.popup == "off"),
+                    M(435, kind="separator"),
+                    M(434, t("Show the microphone level"), "check", ui.level)]),
                 M(42, t("Large text"), children=[
                     *([] if MACOS else  # the menu bar item always opens its menu there
                       [M(421, t("Clicking the icon opens the big settings window"), "check", ui.big_settings)]),
                     M(422, t("Text size and colours…"))]),
                 M(44, "Menu language · Jazyk ponúk", children=[  # (in both: whoever can't read one finds it)
                     M(440 + i, name, "radio", ui.ui_language == code) for i, (code, name) in enumerate(i18n.LANGUAGES.items())]),
+                M(52, t("Free memory when not dictating: {when}", when=t(self.UNLOAD_LABELS[ui.unload_after]).lower()),
+                  children=[M(520 + i, t(label), "radio", ui.unload_after == minutes)
+                            for i, (minutes, label) in enumerate(self.UNLOAD_LABELS.items())]),
                 M(24, t("Start at login"), "check", starts_at_login(APP_ID)),
                 *self.update_items(),
+                M(6, kind="separator"),
+                *self.dictation_items(),
                 M(5, kind="separator"),
                 M(32, t("Settings window…")),
                 M(33, t("Settings in the web browser (for screen readers)…")),
                 M(30, t("Open settings file")),
                 M(31, t("Stop dictation"))]
+
+    def microphone_items(self) -> list:
+        M, ui = self.MenuItem, self.ui
+        found = MICROPHONES.get()[:19]
+        items = [M(480, t("System default"), "radio", not ui.microphone)]
+        items += [M(self.MICROPHONE_IDS + i, name, "radio", key == ui.microphone) for i, (key, name) in enumerate(found)]
+        if ui.microphone and not any(key == ui.microphone for key, _ in found):  # chosen, but not connected now
+            items.append(M(479, t("{name} (not connected: the default is used)", name=ui.microphone), "radio", True,
+                           enabled=False))
+        return items
+
+    def dictation_items(self) -> list:
+        """Last dictation (type or copy it again, try it with another model), Recent dictations, and the
+        comparison of models on recordings of your voice."""
+        M, ui = self.MenuItem, self.ui
+        worker = self.switch.worker if self.switch is not None else None
+        recent = list(getattr(worker, "recent", ()))
+        last = getattr(worker, "last", None)
+        running = getattr(getattr(worker, "transcriber", None), "name", None)
+        retry = [M(item_id, t("Try it with {model}", model=name)) for name, item_id in self.RETRY_IDS.items()
+                 if name != running and models.installed(MODELS_DIR, name)] if last is not None else []
+        last_items = [M(490, t("Type it again")), M(491, t("Copy it"))]
+        if retry:
+            last_items += [M(492, kind="separator"), *retry]
+        recent_items = [M(500, t("Remember recent dictations (in memory only, until dictation stops)"), "check", ui.recent)]
+        if recent:
+            recent_items.append(M(501, kind="separator"))
+            for i, (when, text, model) in enumerate(recent):
+                shown = text if len(text) <= 60 else text[:57] + "…"
+                recent_items.append(M(self.RECENT_IDS + i, t("Copy: {time} {text}", time=time.strftime("%H:%M", time.localtime(when)),
+                                                             text=shown)))
+        count = len(list(RECORDINGS_DIR.glob("*.wav"))) if RECORDINGS_DIR.is_dir() else 0
+        compare = [M(530, t("Keep my dictations as audio for the comparison"), "check", ui.keep),
+                   M(531, t("Compare the models on {count} recordings…", count=count), enabled=count > 0),
+                   M(532, t("Delete the kept recordings"), enabled=count > 0)]
+        return [M(49, t("Last dictation"), children=last_items, enabled=bool(recent)),
+                M(50, t("Recent dictations"), children=recent_items),
+                M(53, t("Compare models on your voice"), children=compare)]
 
     def update_items(self) -> list:
         M = self.MenuItem
@@ -3316,6 +4003,41 @@ class TopBar:
             self.ui.set(instant=not self.ui.instant)
         elif item_id == 24:
             self.toggle_start_at_login()
+        elif item_id == 13:
+            self.ui.set(detector="whisper" if self.ui.detector == "voxlingua" else "voxlingua")
+        elif item_id == 26:
+            self.ui.set(esc=not self.ui.esc)
+        elif item_id == 434:
+            self.ui.set(level=not self.ui.level)
+        elif item_id in (460, 461, 462):
+            self.ui.set(translate=TRANSLATIONS[item_id - 460])
+        elif item_id == 480:
+            self.ui.set(microphone="")
+        elif self.MICROPHONE_IDS <= item_id < self.MICROPHONE_IDS + 19:
+            found = MICROPHONES.get()
+            if item_id - self.MICROPHONE_IDS < len(found):
+                self.ui.set(microphone=found[item_id - self.MICROPHONE_IDS][0])
+        elif 520 <= item_id < 520 + len(self.UNLOAD_LABELS):
+            self.ui.set(unload_after=list(self.UNLOAD_LABELS)[item_id - 520])
+        elif item_id in (490, 491) or self.RECENT_IDS <= item_id < self.RECENT_IDS + 10:
+            worker = self.switch.worker if self.switch is not None else None
+            index = 0 if item_id in (490, 491) else item_id - self.RECENT_IDS
+            if worker is not None and index < len(worker.recent):
+                text = worker.recent[index][1]
+                worker.type_again(text) if item_id == 490 else worker.copy(text)
+        elif item_id in self.RETRY_IDS.values() and self.switch is not None:
+            self.switch.worker.retry(next(n for n, i in self.RETRY_IDS.items() if i == item_id))
+        elif item_id == 500:
+            self.ui.set(recent=not self.ui.recent)
+            if not self.ui.recent and self.switch is not None:
+                self.switch.worker.forget()
+        elif item_id == 530:
+            self.ui.set(keep=not self.ui.keep)
+        elif item_id == 531:
+            start_comparison()
+        elif item_id == 532:
+            delete_recordings()
+            self.tray.refresh_menu()
         elif item_id in self.MODEL_IDS.values():
             name = next(n for n, i in self.MODEL_IDS.items() if i == item_id)
             self.ui.set(**{self.model_key(): name})
@@ -3369,6 +4091,9 @@ class TopBar:
             icon, tip = "working", t("Loading the speech model…")
         elif s["busy"]:
             icon, tip = "working", t("Transcribing…")
+        elif s["unloaded"]:
+            icon, tip = "ready", self.how_to() + "\n" + t("The speech model was freed from memory; it loads again "
+                                                           "when you dictate.")
         else:
             icon, tip = "ready", self.how_to()
         code = language.upper()
@@ -3399,6 +4124,8 @@ class TopBar:
                      else t("Listening — {language}", language=code))
             message = {"show": True, "title": title, "mark": "dot", "text": s["preview"],
                        "accent": True}
+            if s["level"] is not None and self.ui.level:  # how loud the microphone hears you, as a bar
+                message["bar"] = s["level"]
         elif s["busy"]:
             message = {"show": True, "title": t("Transcribing…"), "text": s["preview"]}
             if s["working"]:  # the pop-up counts the seconds, against the estimate if there is one
@@ -3439,6 +4166,7 @@ class Controller:
 
     def __init__(self, cfg, ui: UiState, cues: Cues, worker: Worker, topbar):
         self.cfg, self.ui, self.cues, self.worker, self.topbar = cfg, ui, cues, worker, topbar
+        self.hotkey = None  # the key's thread: arm_escape() lets Esc cancel while dictating (X11, Windows, macOS)
         self.events: queue.Queue = queue.Queue()
         self.repeat_on, self.delay, self.interval = keyboard_repeat()
         self.gap = max(0.6, 10 * self.interval)  # no repeat for this long: the key is up
@@ -3528,6 +4256,11 @@ class Controller:
             notify(t("Dictation shortcut was not approved"),
                    t("Run 'systemctl --user restart dictate' to see GNOME's dialog again."))
             return 3
+        elif kind == "no_shortcuts":  # Wayland without the GlobalShortcuts portal (Sway, Hyprland, ...)
+            command = f"{sys.executable} {Path(__file__).resolve()} --toggle"
+            log.info("no global shortcuts on this desktop: bind a key to %s (or --start / --stop)", command)
+            self.topbar.update(key_problem=t("This desktop has no keyboard shortcuts for apps: bind a key to {command} "
+                                             "in its settings.", command=command))
         elif kind == "fatal":
             notify(t("Dictation stopped"), str(value))
             return 1
@@ -3540,9 +4273,34 @@ class Controller:
                 log.info("another key went down with the dictation key: cancelled")
                 self._discard()
                 self.state = "WAIT_RELEASE"
+        elif kind == "escape":  # Esc (while dictating), or `dictate --cancel`
+            if self.state in ("HOLD", "LATCHED", "TAIL"):
+                log.info("Esc: the dictation is cancelled")
+                held = self.state == "HOLD"
+                self._discard()
+                self.cues.play("stop")
+                self.topbar.event("cancelled", "")
+                self.state = "WAIT_RELEASE" if held else "IDLE"
+        elif kind == "remote":  # `dictate --toggle/--start/--stop/--cancel`, e.g. a desktop's own shortcut
+            now = time.monotonic()
+            if value == "start" or (value == "toggle" and self.state in ("IDLE", "WAIT_RELEASE")):
+                if self.state == "WAIT_RELEASE":
+                    self.state = "IDLE"
+                self.handle("press", now)
+                if value == "toggle" and self.state == "HOLD":  # (a toggle starts what the next one stops)
+                    self.state = "LATCHED"
+            elif value == "stop":
+                self.handle("release", now)
+            elif value == "toggle":
+                self.handle("press", now)  # stops a latched dictation
+                self.handle("release", now)
+            elif value == "cancel":
+                self.handle("escape", now)
         return None
 
     def tick(self, now: float) -> None:
+        if self.state in ("HOLD", "LATCHED") and self.session is not None and hasattr(self.session.rec, "level"):
+            self.topbar.show_level(self.session.rec.level())
         if self.state in ("HOLD", "LATCHED", "TAIL") and sleep_offset() - self.session.sleep_offset > 2:
             log.info("the computer slept during a recording; discarding it")
             self._discard()
@@ -3573,8 +4331,17 @@ class Controller:
         elif self.state == "WAIT_RELEASE" and now - self.last > max(self.gap, 1.0):
             self.state = "IDLE"
 
+    def _escape(self, on: bool) -> None:
+        """Esc cancels while a dictation records (the menu's switch; where the key's thread can see it)."""
+        arm = getattr(self.hotkey, "arm_escape", None)
+        if arm is not None:
+            try:
+                arm(on and self.ui.esc)
+            except Exception as e:
+                log.debug("Esc could not be %s: %s", "armed" if on else "released", e)
+
     def _start(self, t: float) -> None:
-        rec = new_recorder(self.emit)
+        rec = new_recorder(self.emit, MICROPHONES.usable(self.ui.microphone))
         try:
             rec.start()
         except Exception as e:  # e.g. no pw-record, or no microphone (PortAudio)
@@ -3587,17 +4354,19 @@ class Controller:
                                language=None if mode == "auto" else mode, text=LiveText(self.cfg))
         self.state, self.t_press, self.last, self.reps = "HOLD", t, t, 0
         self.worker.begin(self.session)
-        self.topbar.update(recording=True, detected=None, preview="")
+        self.topbar.update(recording=True, detected=None, preview="", level=None)
+        self._escape(True)
 
     def _finish(self, trim_at: float | None = None) -> None:
         s, self.session = self.session, None
         if s is None:
             return
+        self._escape(False)
         t_first = s.rec.t_first
         audio = s.rec.stop()
         if trim_at is not None and t_first is not None:
             audio = audio[: max(0, int((trim_at - t_first) * RATE))]
-        self.topbar.update(recording=False)
+        self.topbar.update(recording=False, level=None)
         if len(audio) < 0.3 * RATE:
             log.info("ignored a %.2f s recording", len(audio) / RATE)
             self.worker.drop(s)
@@ -3611,9 +4380,10 @@ class Controller:
     def _discard(self) -> None:
         s, self.session = self.session, None
         if s is not None:
+            self._escape(False)
             s.rec.stop()
             self.worker.drop(s)
-            self.topbar.update(recording=False)
+            self.topbar.update(recording=False, level=None)
 
 
 def backend(cfg) -> str:
@@ -3678,6 +4448,9 @@ def run_daemon(cfg) -> int:
     paster.on_inject = ctl.mark_injection
     paster.on_done = topbar.event
     topbar.on_quit = lambda: ctl.emit("quit")
+    MICROPHONES.on_change = topbar.tray.refresh_menu
+    MICROPHONES.get()  # (read now, in the background: the menu and the first key press have it)
+    ControlServer(ctl.emit).start()  # dictate.py --toggle/--start/--stop/--cancel
 
     def key_changed():  # chosen in the settings window: the key's thread is set up anew
         if ui.trigger != trigger:
@@ -3685,7 +4458,8 @@ def run_daemon(cfg) -> int:
             restart_self()
     ui.listeners.append(key_changed)
     StateWatcher(ui, ctl.emit, topbar.update_finished).start()
-    Hotkey(cfg, ctl.emit).start()
+    ctl.hotkey = Hotkey(cfg, ctl.emit)
+    ctl.hotkey.start()
     if MACOS:  # ask for the microphone now, not on the first key press
         from macos import ask_for_microphone
         threading.Thread(target=ask_for_microphone, args=(PortAudioRecorder.lock,), name="microphone",
@@ -3757,6 +4531,20 @@ def run_check(cfg) -> int:
                required=on_gpu == (kind == "GPU"))
     have = sorted(p.name for p in MODELS_DIR.glob("*") if models.installed(MODELS_DIR, p.name)) if MODELS_DIR.exists() else []
     report("downloaded models", bool(have), ", ".join(have) or "none", required=False)
+    import cppmodels
+    gguf = models.is_gguf(ui.gpu_model if on_gpu else ui.cpu_model)
+    if cppmodels.available():
+        tc = cppmodels.engine()
+        report("transcribe.cpp", True, f"{tc.native_version()} (Parakeet, Canary, the language detector)")
+        gpus = cppmodels.describe_gpus()
+        report("its graphics devices", bool(gpus), gpus or "none (Vulkan or Metal): Parakeet and Canary run on the "
+               "processor", required=False)
+    else:
+        report("transcribe.cpp", False, "not installed: Parakeet, Canary and the language detector can't run",
+               required=gguf or ui.detector == "voxlingua")
+    report("language detector", models.installed(MODELS_DIR, models.DETECTOR),
+           str(MODELS_DIR / models.DETECTOR) if models.installed(MODELS_DIR, models.DETECTOR)
+           else "not downloaded: dictation downloads it (45 MB), Whisper's own detection meanwhile", required=False)
     if LINUX:
         check_linux(cfg, report)
     else:
@@ -4003,6 +4791,15 @@ def run_setup(cfg, gpu: str) -> int:
     suggested = gpu_model or cpu_model
     if previous:  # where it runs, and the model of the other device, stay as they are
         device, gpu_model, cpu_model = ("gpu" if on_gpu else "cpu"), (ui.gpu_model if gpu != "none" else None), ui.cpu_model
+        # Once (2026-12): an install without a graphics card moves to Parakeet Ultra, 5x faster than
+        # large-v3-turbo on a processor and better in Slovak too (where small and base had little); the
+        # menu switches back. With a graphics card the model stays until it's tried on the user's voice.
+        if (keep and gpu == "none" and not ui.parakeet_offered and cpu_model in models.MODELS
+                and not models.is_gguf(cpu_model) and models.cpu_model_for(hw, language) == "parakeet-ultra"):
+            print(t("This computer now uses the Parakeet Ultra model ({size}): faster and more accurate on a "
+                    "processor than {model}. The menu's Speech model switches back.", size=models.size_label(
+                        "parakeet-ultra"), model=cpu_model))
+            cpu_model = "parakeet-ultra"
     if asked("DICTATE_MODEL"):
         current = gpu_model if device == "gpu" else cpu_model
         options = [(name, f"{name:<15}{models.size_label(name):>8}   {t(info)}"
@@ -4030,7 +4827,8 @@ def run_setup(cfg, gpu: str) -> int:
                     large_now if previous else "off", "DICTATE_LARGE_UI", note)
     ensure_config(cpu_only=device == "cpu")
     ui = UiState(load_config())
-    changes = {"language": language, "cpu_model": cpu_model, "trigger": trigger, "ui_language": ui_language}
+    changes = {"language": language, "cpu_model": cpu_model, "trigger": trigger, "ui_language": ui_language,
+               "parakeet_offered": True}
     if gpu_model:
         changes["gpu_model"] = gpu_model
     if large != large_now:
@@ -4042,12 +4840,18 @@ def run_setup(cfg, gpu: str) -> int:
 
 
 def finish_setup(gpu_model: str | None, cpu_model: str) -> int:
-    for name in dict.fromkeys(m for m in (gpu_model, cpu_model) if m):
+    # (the language detector too, 45 MB: auto-detect uses it, and Canary can't do without it)
+    for name in dict.fromkeys([*(m for m in (gpu_model, cpu_model) if m), models.DETECTOR]):
         if models.installed(MODELS_DIR, name):
             print(t("The {model} model is already downloaded", model=name))
-        elif name in models.MODELS:
+        elif name in models.MODELS or name == models.DETECTOR:
             print(t("Downloading the {model} model ({size})…", model=name, size=models.size_label(name)), flush=True)
-            models.download(MODELS_DIR, name)
+            try:
+                models.download(MODELS_DIR, name)
+            except Exception as e:
+                if name != models.DETECTOR:
+                    raise
+                print(f"  {e} (Whisper's own detection is used meanwhile; dictation downloads it later)")
     stopped = stop_for_check()
     print("\n" + t("Loading the model once to check it:"), flush=True)
     code = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--check-model"]).returncode
@@ -4085,8 +4889,8 @@ def stop_for_check() -> bool:
 
 def run_download(names: list[str]) -> int:
     for name in names:
-        if name not in models.MODELS:
-            print(f"Unknown model {name!r}; available: {', '.join(models.MODELS)}")
+        if name not in models.MODELS and name != models.DETECTOR:
+            print(f"Unknown model {name!r}; available: {', '.join([*models.MODELS, models.DETECTOR])}")
             return 2
         if models.installed(MODELS_DIR, name):
             print(f"{name}: already downloaded")
@@ -4109,8 +4913,11 @@ def run_check_model(cfg) -> int:
     loaded = time.monotonic() - started
     noise = np.random.default_rng(1).standard_normal(5 * RATE).astype(np.float32) * 0.01
     started = time.monotonic()
-    list(tr.model.transcribe(noise, language="en", vad_filter=False, without_timestamps=True, max_new_tokens=24,
-                             beam_size=cfg.cpu_beam_size if tr.on_cpu else cfg.beam_size)[0])
+    if tr.engine is not None:  # Parakeet, Canary
+        tr.engine.run(noise, "en")
+    else:
+        list(tr.model.transcribe(noise, language="en", vad_filter=False, without_timestamps=True, max_new_tokens=24,
+                                 beam_size=cfg.cpu_beam_size if tr.on_cpu else cfg.beam_size)[0])
     print(f"ok   model: {tr.desc}, loaded in {loaded:.1f} s; a pass for a short dictation takes about "
           f"{time.monotonic() - started:.1f} s")
     if tr.on_cpu and ui.device != "cpu" and tr.gpu_available:
@@ -4142,6 +4949,13 @@ def main() -> int:
     mode.add_argument("--check-model", action="store_true", help="load the chosen model and time one pass")
     mode.add_argument("--start-at-login", choices=("saved", "off"),
                       help="installers: start at login as last chosen in the menu (on at first), or not")
+    for command, what in (("toggle", "start dictating, or stop (for your own keyboard shortcut)"),
+                          ("start", "as the dictation key going down (bind to a key's press)"),
+                          ("stop", "as the dictation key going up (bind to the same key's release)"),
+                          ("cancel", "throw the running dictation away")):
+        mode.add_argument(f"--{command}", action="store_true", help=f"to the running dictation: {what}")
+    mode.add_argument("--compare", action="store_true",
+                      help="run every downloaded model on the kept recordings and open a page comparing them")
     parser.add_argument("--gpu", choices=("auto", "nvidia", "amd", "none"), default="auto",
                         help="the GPU the installer found, for --setup")
     parser.add_argument("--language", choices=sorted(LANGUAGES), default="en", help="language for --selftest")
@@ -4181,6 +4995,12 @@ def main() -> int:
         ui = UiState(cfg)
         i18n.set_language(ui.ui_language)
         return run_start_at_login(cfg, args.start_at_login == "saved" and ui.autostart)
+    for command in control.COMMANDS:  # (usually handled before the imports, at the top)
+        if getattr(args, command):
+            return control.main(command)
+    if args.compare:
+        import compare
+        return compare.main(sys.modules[__name__], cfg)
     return run_daemon(cfg)
 
 

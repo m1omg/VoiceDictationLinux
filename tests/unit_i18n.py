@@ -31,7 +31,8 @@ def fields(text):
     return sorted({f[1] for f in string.Formatter().parse(text) if f[1] is not None})
 
 
-SOURCES = ["dictate.py", "bigui.py", "websettings.py", "keys.py", "models.py", "macos.py", "windows.py", "update.py"]
+SOURCES = ["dictate.py", "bigui.py", "websettings.py", "keys.py", "models.py", "macos.py", "windows.py", "update.py",
+           "compare.py"]
 used, bad = {}, []
 for name in SOURCES:
     tree = ast.parse((ROOT / name).read_text(encoding="utf-8"))
@@ -50,6 +51,7 @@ import dictate  # noqa: E402
 import models  # noqa: E402
 import keys  # noqa: E402
 indirect = ([info for _, _, info in models.MODELS.values()] + list(bigui.SCHEME_LABELS.values())
+            + list(dictate.TopBar.UNLOAD_LABELS.values())
             + list(dictate.LOGIN_KINDS.values()) + [dictate.LANGUAGES["auto"]]
             + list(keys.LABELS.values()) + list(keys.MAC_LABELS.values()) + list(keys.WIN_LABELS.values())
             + ["the screen is locked", "the computer was asleep", "transcribing took too long",

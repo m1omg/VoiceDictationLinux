@@ -25,17 +25,69 @@ MODELS = {
     # out or made up, against 6 % for large-v3-turbo; tests/bench_long.py.)
     "large-v3": ("Systran/faster-whisper-large-v3", 3090, "as good in single sentences, skips some in long Slovak dictations; 1.5x slower; graphics card only"),
     "large-v2": ("Systran/faster-whisper-large-v2", 3090, "slightly better English, worse Slovak, 1.5x slower; graphics card only"),
+    # Handy's models on transcribe.cpp (cppmodels.py), Q8_0. Measured on a 4-core processor, FLEURS
+    # (tests/bench_asr.py's sentences; large-v3-turbo there: English 3.9 %, Slovak 7.0 %, 4.3 s):
+    # Ultra 1.3 % / 4.5 % at 0.7-0.8 s; v3 1.6 % / 6.2 %, the same speed; Canary 3.2 % / 2.8 % at 1.3 s.
+    "parakeet-ultra": ("handy-computer/parakeet-ultra-gguf", 740,
+                       "fast, excellent English, very good Slovak, also mixed in one dictation"),
+    "parakeet-v3": ("handy-computer/parakeet-tdt-0.6b-v3-gguf", 740,
+                    "fast, excellent English, good Slovak (NVIDIA's original of Parakeet Ultra)"),
+    "canary-1b-v2": ("handy-computer/canary-1b-v2-gguf", 1144,
+                     "the best Slovak; types when you let go, not while you speak; can translate"),
 }
 FILES = ["config.json", "preprocessor_config.json", "model.bin", "tokenizer.json", "vocabulary.*"]
 
+# The GGUF models: (revision, file, bytes, sha256), pinned as in Handy's catalog (2026-11-27). They
+# live in models/NAME/FILE like the Whisper models' folders.
+GGUF = {
+    "parakeet-ultra": ("39eeb55181f0d354fd934f06e92fd8d5037fed8e", "parakeet-ultra-Q8_0.gguf", 740363168,
+                       "007a59761e9258779f189df396b50d12b83bb5b79e66df4b955c230d2f2a0a59"),
+    "parakeet-v3": ("85ac09ea12fc4b1112fa76810059364bc6adc9de", "parakeet-tdt-0.6b-v3-Q8_0.gguf", 739508576,
+                    "5859f77944efcd8eafa23a6350731960b2b55b2203df51f319665c807d802cc7"),
+    "canary-1b-v2": ("58d13c2c0102229aad45f7e19a77ddc42b41dd9a", "canary-1b-v2-Q8_0.gguf", 1144290016,
+                     "224f83d1bc487b3303b495a7d6874912fdece93de19d1a04b550829c30a5d289"),
+}
+# The spoken-language detector (VoxLingua107, 45 MB): English or Slovak, for Canary and for auto-detect.
+DETECTOR = "language-detector"
+DETECTOR_SOURCE = ("handy-computer/lang-id-voxlingua107-ecapa-gguf", "41cf26039e317c6b8883bf0a61b0785dc663fc26",
+                   "lang-id-voxlingua107-ecapa-F16.gguf", 45299872,
+                   "1f4f1a8279a3bf6eef63ff1fe2b6e5328adb184d43cacab55557592b6197530e")
+
+
+def is_gguf(name: str | None) -> bool:
+    """A model that runs on transcribe.cpp (Parakeet, Canary), not on faster-whisper."""
+    return name in GGUF
+
+
+def needs_language(name: str | None) -> bool:
+    """Canary must be told the language; Parakeet writes the one it hears; Whisper detects it."""
+    return name == "canary-1b-v2"
+
+
+def source(name: str) -> tuple[str, str, str, int, str]:
+    """A GGUF file's (repository, revision, file, bytes, sha256), the detector's too."""
+    if name == DETECTOR:
+        return DETECTOR_SOURCE
+    revision, file, size, sha = GGUF[name]
+    return MODELS[name][0], revision, file, size, sha
+
+
+def model_file(models_dir: Path, name: str) -> Path:
+    """Where a GGUF model's file is."""
+    return models_dir / name / source(name)[2]
+
 
 def size_label(name: str) -> str:
-    mb = MODELS[name][1] if name in MODELS else 0
+    mb = MODELS[name][1] if name in MODELS else round(DETECTOR_SOURCE[3] / 1e6) if name == DETECTOR else 0
     return f"{mb / 1000:.1f} GB" if mb >= 1000 else f"{mb} MB"
 
 
 def complete(path: Path, name: str) -> bool:
-    """Every file a model from the list needs (large-v3 models also need 128 mel bins)."""
+    """Every file a model from the list needs (large-v3 models also need 128 mel bins). A GGUF file
+    must have its full size (its checksum is checked when it is downloaded)."""
+    if name in GGUF or name == DETECTOR:
+        file = path / source(name)[2]
+        return file.is_file() and file.stat().st_size == source(name)[3]
     needed = ["model.bin", "config.json", "tokenizer.json"] + (["preprocessor_config.json"]
                                                                 if name.startswith("large-v3") else [])
     return all((path / f).is_file() for f in needed) and any(path.glob("vocabulary.*"))
@@ -44,18 +96,37 @@ def complete(path: Path, name: str) -> bool:
 def installed(models_dir: Path, name: str) -> bool:
     """On disk and complete? Without tokenizer.json faster-whisper would try to download one; a model
     of your own (a folder name not in MODELS) needs at least model.bin."""
-    if name not in MODELS:
+    if name not in MODELS and name != DETECTOR:
         return (models_dir / name / "model.bin").is_file()
     return complete(models_dir / name, name)
 
 
+def sha256(path: Path) -> str:
+    import hashlib
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        while block := f.read(1 << 20):
+            digest.update(block)
+    return digest.hexdigest()
+
+
 def download(models_dir: Path, name: str) -> Path:
     """Download into models/.partial-NAME (an interrupted download resumes there), check it, then
-    move it into place, so a half-downloaded model is never used."""
-    from huggingface_hub import snapshot_download
+    move it into place, so a half-downloaded model is never used. A GGUF file must have the checksum
+    pinned for it."""
     final, partial = models_dir / name, models_dir / f".partial-{name}"
     models_dir.mkdir(parents=True, exist_ok=True)
-    snapshot_download(MODELS[name][0], local_dir=partial, allow_patterns=FILES)
+    if name in GGUF or name == DETECTOR:
+        from huggingface_hub import hf_hub_download
+        repo, revision, file, size, sha = source(name)
+        hf_hub_download(repo, file, revision=revision, local_dir=partial)
+        if (partial / file).stat().st_size != size or sha256(partial / file) != sha:
+            (partial / file).unlink(missing_ok=True)  # (a broken file mustn't be resumed)
+            raise RuntimeError(f"the download of {name} is damaged (its checksum doesn't match)")
+        shutil.rmtree(partial / ".cache", ignore_errors=True)  # huggingface_hub's bookkeeping
+    else:
+        from huggingface_hub import snapshot_download
+        snapshot_download(MODELS[name][0], local_dir=partial, allow_patterns=FILES)
     if not complete(partial, name):
         raise RuntimeError(f"the download of {name} is incomplete")
     if final.exists():
@@ -130,22 +201,19 @@ def probe(gpu: str | None) -> Hardware:
 
 
 def cpu_model_for(hw: Hardware, language: str) -> str:
-    """Whisper always works on 30 s at a time, so a pass costs about the same for any short dictation.
-    Measured on 4 cores (FLEURS, int8): base 0.7 s, small ~2 s, large-v3-turbo ~4 s per sentence.
-    English is fine from base up (5.5 % word errors; small 4.5 %); in Slovak tiny and base are
-    unusable, small gets a third of the words wrong and large-v3-turbo 7 %, so with 4 cores and the
-    memory for it Slovak gets turbo, and small elsewhere (twice as slow on 2 cores)."""
-    if hw.ram_gb < 2.5:
+    """Parakeet Ultra (transcribe.cpp), in any language: on 4 cores (FLEURS) 0.7-0.8 s per sentence with
+    1.3 % of the English and 4.5 % of the Slovak words wrong, both in one dictation too. Whisper on the
+    processor: base 0.7 s but no Slovak, small ~2 s and a third of Slovak wrong, large-v3-turbo ~4 s and
+    7 %. With under 3 GB of memory (Parakeet needs about 1 GB): base or tiny, English only."""
+    if hw.ram_gb < 3:
         return "base" if hw.ram_gb >= 1.5 else "tiny"
-    if language in ("sk", "auto"):
-        return "large-v3-turbo" if hw.cores >= 4 and hw.ram_gb >= 6 else "small"
-    return "small" if hw.cores >= 4 else "base"
+    return "parakeet-ultra"
 
 
 def recommend(hw: Hardware, language: str) -> tuple[str, str | None, str]:
-    """(device, model for the GPU or None, model for the CPU). medium is never suggested:
-    large-v3-turbo is as fast on a processor, faster on a GPU (its decoder has 4 layers), and much
-    better in Slovak (7 % word errors against 15 %)."""
+    """(device, model for the GPU or None, model for the CPU). A graphics card keeps large-v3-turbo
+    until the new models are tried on the user's own voice (medium is never suggested: turbo is as fast
+    on a processor, faster on a GPU, and much better in Slovak); the processor gets Parakeet Ultra."""
     cpu = cpu_model_for(hw, language)
     if hw.gpu and (hw.vram_gb == 0 or hw.vram_gb >= 2):  # 2-4 GB still fits turbo in int8_float16
         return "gpu", "large-v3-turbo", cpu

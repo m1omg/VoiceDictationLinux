@@ -771,6 +771,14 @@ class SettingsModel:
         for code in self.d.LANGUAGES:
             rows.append(("button", f"lang:{code}", self.d.language_name(code), f"radio:{on(ui.language == code)}", True,
                          lambda c=code: self.set(language=c)))
+        rows.append(("button", "detector", t("Auto-detect with the language detector (faster, more reliable)"),
+                     f"check:{on(ui.detector == 'voxlingua')}", True,
+                     lambda: self.set(detector="whisper" if ui.detector == "voxlingua" else "voxlingua")))
+        rows.append(("heading", t("Translate")))
+        for code, label in (("off", t("Off: type what was said")), ("en", t("Into English (Canary, Whisper)")),
+                            ("sk", t("Into Slovak (Canary)"))):
+            rows.append(("button", f"translate:{code}", label, f"radio:{on(ui.translate == code)}", True,
+                         lambda c=code: self.set(translate=c)))
         rows.append(("heading", t("Transcription")))
         rows.append(("button", "mode:classic", t("Classic: one language per dictation, faster"), f"radio:{on(ui.classic)}",
                      True, lambda: self.set(classic=True)))
@@ -787,8 +795,20 @@ class SettingsModel:
                      ui.live, lambda: self.set(instant=not ui.instant)))
         rows.append(("button", "tap", t("Tap to start and stop"), f"check:{on(ui.tap)}", True,
                      lambda: self.set(tap=not ui.tap)))
+        esc = WINDOWS or MACOS or os.environ.get("XDG_SESSION_TYPE") != "wayland"
+        rows.append(("button", "esc", t("Esc cancels a dictation") if esc else t("Esc cancels a dictation (not on Wayland)"),
+                     f"check:{on(ui.esc and esc)}", esc, lambda: self.set(esc=not ui.esc)))
         rows.append(("button", "sounds", t("Sounds"), f"check:{on(ui.sounds)}", True,
                      lambda: self.set(sounds=not ui.sounds)))
+        rows.append(("heading", t("Microphone")))
+        found = self.d.MICROPHONES.get()  # (read in the background: the window looks again every second)
+        rows.append(("button", "mic:default", t("System default"), f"radio:{on(not ui.microphone)}", True,
+                     lambda: self.set(microphone="")))
+        for i, (key, name) in enumerate(found[:19]):
+            rows.append(("button", f"mic:{i}", name, f"radio:{on(ui.microphone == key)}", True,
+                         lambda k=key: self.set(microphone=k)))
+        if ui.microphone and found and not any(key == ui.microphone for key, _ in found):
+            rows.append(("text", t("{name} (not connected: the default is used)", name=ui.microphone)))
         rows.append(("heading", t("Speech model (runs on the graphics card)") if on_gpu
                      else t("Speech model (runs on the processor)")))
         downloading = status.get("download") or ""
@@ -823,6 +843,8 @@ class SettingsModel:
         for where, label in (("bottom", t("Pop-up at the bottom of the screen")), ("top", t("Pop-up at the top of the screen"))):
             rows.append(("button", f"pos:{where}", label, f"radio:{on(ui.panel_position == where)}", True,
                          lambda w=where: self.set(panel_position=w)))
+        rows.append(("button", "level", t("Show the microphone level"), f"check:{on(ui.level)}", True,
+                     lambda: self.set(level=not ui.level)))
         rows.append(("heading", t("Large text")))
         if not MACOS:  # (the menu bar item always opens its menu there)
             rows.append(("button", "click", t("Clicking the tray icon opens this window"), f"check:{on(ui.big_settings)}",
@@ -836,6 +858,18 @@ class SettingsModel:
         rows.append(("heading", t("Starting")))
         rows.append(("button", "login", t("Start dictation at login"), f"check:{on(self.d.starts_at_login(self.cfg.app_id))}",
                      True, self.toggle_login))
+        rows.append(("heading", t("Free memory when not dictating")))
+        for minutes, label in self.d.TopBar.UNLOAD_LABELS.items():
+            rows.append(("button", f"unload:{minutes}", t(label), f"radio:{on(ui.unload_after == minutes)}", True,
+                         lambda m=minutes: self.set(unload_after=m)))
+        rows.append(("heading", t("Compare models on your voice")))
+        count = len(list(self.d.RECORDINGS_DIR.glob("*.wav"))) if self.d.RECORDINGS_DIR.is_dir() else 0
+        rows.append(("button", "keep", t("Keep my dictations as audio for the comparison"), f"check:{on(ui.keep)}", True,
+                     lambda: self.set(keep=not ui.keep)))
+        rows.append(("button", "compare", t("Compare the models on {count} recordings…", count=count), "", count > 0,
+                     self.d.start_comparison))
+        rows.append(("button", "forget", t("Delete the kept recordings"), "", count > 0,
+                     lambda: (self.d.delete_recordings(), self.refresh())))
         rows.append(("heading", t("Updates")))
         if self.update_note:
             rows.append(("text", self.update_note))

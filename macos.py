@@ -22,6 +22,7 @@ from i18n import t
 
 log = logging.getLogger("dictate")
 MARK = 0x44494354  # "DICT" in kCGEventSourceUserData: our own events
+ESCAPE = 53  # Esc's keycode
 SETTINGS_PANES = {"accessibility": "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
                   "input": "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent",
                   "microphone": "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"}
@@ -102,6 +103,11 @@ class Hotkey(threading.Thread):
         self.group, self.bit = DEVICE_BITS.get(self.code, (None, 0))
         self.down = self.replayed = False
         self.tap = None
+        self.escape = False  # Esc cancels (while a dictation records; the menu's "Esc cancels")
+        self.escape_down = False  # an Esc press was kept from apps: so is its release
+
+    def arm_escape(self, on: bool) -> None:
+        self.escape = on
 
     def run(self):
         import Quartz
@@ -154,6 +160,15 @@ class Hotkey(threading.Thread):
     def _key(self, kind, code, flags, event):
         """Decide one event: return it to let it through, None to keep it from apps."""
         import Quartz
+        if code == ESCAPE and code != self.code and kind != Quartz.kCGEventFlagsChanged:
+            if kind == Quartz.kCGEventKeyDown and (self.escape or self.escape_down):
+                if not self.escape_down:  # (not its repeats)
+                    self.escape_down = True
+                    self.emit("escape", time.monotonic())
+                return None
+            if kind == Quartz.kCGEventKeyUp and self.escape_down:
+                self.escape_down = False
+                return None
         if code == self.code:
             if self.group:  # a modifier key: flagsChanged, down while its own bit is set
                 own_bits = sum(b for g, b in DEVICE_BITS.values() if g == self.group)

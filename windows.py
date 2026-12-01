@@ -45,6 +45,7 @@ MODIFIER_GROUPS = {0xA0: "shift", 0xA1: "shift", 0x10: "shift", 0xA2: "ctrl", 0x
                    0xA4: "alt", 0xA5: "alt", 0x12: "alt", 0x5B: "super", 0x5C: "super"}
 GROUP_KEYS = {"shift": (0xA0, 0xA1), "ctrl": (0xA2, 0xA3), "alt": (0xA4, 0xA5), "super": (0x5B, 0x5C)}
 REPEAT_GAP = 1.5  # seconds: a key held on a keyboard repeats more often than this
+VK_ESCAPE = 0x1B
 MASK_KEY = 0xE8  # an unassigned key, sent when Alt or Win is part of our key: their release opens no menu
 
 
@@ -296,6 +297,11 @@ class Hotkey(threading.Thread):
         self.renewed = 0.0
         self.proc = HOOKPROC(self._callback)  # referenced for as long as the hook may call it
         self.hook = None
+        self.escape = False  # Esc cancels (while a dictation records; the menu's "Esc cancels")
+        self.escape_down = False  # an Esc press was kept from the system: so is its release
+
+    def arm_escape(self, on: bool) -> None:
+        self.escape = on
 
     def modifiers(self) -> set[str]:
         """The modifier groups down now, as Windows knows them. The hook's own record misses key-ups
@@ -323,6 +329,14 @@ class Hotkey(threading.Thread):
 
     def _key(self, kb, down: bool) -> bool:
         """Handle one key event; True keeps it from the system."""
+        if kb.vkCode == VK_ESCAPE and not self.matches(kb):
+            if down and self.escape:
+                self.escape_down = True
+                self.emit("escape", time.monotonic())
+                return True
+            if not down and self.escape_down:
+                self.escape_down = False
+                return True
         if self.matches(kb):
             if down:
                 self.last_seen = time.monotonic()

@@ -52,8 +52,8 @@ ui = d.UiState(d.load_config())
 ui.set(device="cpu", cpu_model="large-v3-turbo")  # chosen, but its download never finished
 worker = Worker()
 switch = d.ModelSwitch(ui, worker, SimpleNamespace(update=lambda **changes: None))
-downloads = []
-switch.download = lambda name, key: downloads.append((name, key))
+downloads, detector = [], []  # (the language detector is asked for whenever it is missing)
+switch.download = lambda name, key: (detector if name == d.models.DETECTOR else downloads).append((name, key))
 switch.start()
 check("start-up: installed models stand in for missing ones", worker.wanted, ("cpu", "small", "small"))
 worker.loaded(worker.wanted, "small")
@@ -61,6 +61,7 @@ end = time.monotonic() + 5
 while not downloads and time.monotonic() < end:
     time.sleep(0.1)
 check("then the chosen model is downloaded", downloads, [("large-v3-turbo", "cpu_model")])
+check("... and the missing language detector (auto-detect uses it by default)", bool(detector), True)
 
 
 class FailedDownload:  # the child process: exits at once, without a model

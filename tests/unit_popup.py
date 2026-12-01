@@ -90,7 +90,9 @@ top.switch = StandInSwitch(gpu=False)
 check("automatic, on the processor: the small one", top.popup_mode(), "small")
 items = {item.label: item for item in top.tray.menu}
 popup_menu = items["Status pop-up while dictating"]
-check("the menu offers the four choices", [c.label for c in popup_menu.children],
+check("... and a switch for the microphone level", [c.label for c in popup_menu.children if c.kind == "check"],
+      ["Show the microphone level"])
+check("the menu offers the four choices", [c.label for c in popup_menu.children if c.kind == "radio"],
       ["Automatic: small, when the model runs on the processor", "Small", "Large, for low vision", "Off"])
 top.clicked(433)
 check("Off: none, even on the processor", (ui.popup, top.popup_mode()), ("off", "off"))
@@ -103,7 +105,7 @@ check("the choice is saved", json.loads(d.STATE_PATH.read_text())["big_panel"], 
 top.clicked(430)
 check("Automatic again", (ui.popup, ui.big_panel, top.popup_mode()), ("auto", False, "off"))
 check("the menu marks the current choice", [c.checked for c in
-                                            {i.label: i for i in top.tray.menu}["Status pop-up while dictating"].children],
+                                            {i.label: i for i in top.tray.menu}["Status pop-up while dictating"].children if c.kind == "radio"],
       [True, False, False, False])
 
 # --- what dictation sends while transcribing ---
@@ -179,7 +181,8 @@ finally:
 first, second = [u["working"] for u in rec.updates if u.get("working")]
 check("the first dictation after a model load has no estimate yet", first["expected"], None)
 check("the next one is estimated from it (0.3 s for 4 s of audio)", round(second["expected"], 6), 0.3)
-check("the count ends with each dictation", rec.updates[-1], {"working": None})
+check("the count ends with each dictation", [u for u in rec.updates if "working" in u][-1], {"working": None})
+check("... and the dictation is remembered for the menu (in memory)", rec.updates[-1], {"recent": 2})
 check("the text still goes out", [item.text for item in pasted], ["Hello there.", "Hello there."])
 worker.transcriber = types.SimpleNamespace(load=lambda *a: None, desc="stand-in")  # (loads nothing)
 worker._load(("cpu", None, "small"))
