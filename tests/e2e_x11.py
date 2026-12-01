@@ -7,7 +7,8 @@ microphone, clipboard or settings (it uses its own folders, and the tiny model y
     XVFB=/path/to/Xvfb ~/.local/share/dictate/venv/bin/python tests/e2e_x11.py
 
 Needs: dictate.py --download tiny, and tests/fetch_fleurs.py. Reference (container, 4 cores):
-every check ok.
+every check ok. E2E_MODEL=parakeet-ultra (or any downloaded model) dictates with that one instead,
+E2E_LIVE=1 with "Type while speaking" on.
 """
 import json
 import os
@@ -26,8 +27,11 @@ XVFB = os.environ.get("XVFB") or shutil.which("Xvfb")
 SHOTS = Path(os.environ.get("SHOTS", ROOT / "tests/screenshots"))
 if not XVFB:
     sys.exit("Xvfb not found; see tests/x11_paste.py")
-if not (DICTATE_DIR / "models/tiny/model.bin").exists() or not (FLEURS / "eng_Latn.json").exists():
-    sys.exit("needs the tiny model (dictate.py --download tiny) and tests/fetch_fleurs.py")
+MODEL, LIVE = os.environ.get("E2E_MODEL", "tiny"), os.environ.get("E2E_LIVE") == "1"
+sys.path.insert(0, str(ROOT))
+import models  # noqa: E402
+if not models.installed(DICTATE_DIR / "models", MODEL) or not (FLEURS / "eng_Latn.json").exists():
+    sys.exit(f"needs the {MODEL} model (dictate.py --download {MODEL}) and tests/fetch_fleurs.py")
 
 ready_r, ready_w = os.pipe()
 xvfb = subprocess.Popen([XVFB, "-displayfd", str(ready_w), "-screen", "0", "1600x1000x24", "-nolisten", "tcp"],
@@ -41,7 +45,7 @@ home_models.parent.mkdir(parents=True)
 home_models.symlink_to(DICTATE_DIR / "models")
 state = TMP / "state/dictate/state.json"
 state.parent.mkdir(parents=True)
-state.write_text(json.dumps({"device": "cpu", "cpu_model": "tiny", "language": "en", "live": False,
+state.write_text(json.dumps({"device": "cpu", "cpu_model": MODEL, "language": "en", "live": LIVE,
                              "sounds": False, "big_panel": True, "trigger": "KP_Delete"}))
 item = sentences("en")[2]
 # A stand-in for pw-record: the sentence as raw 16 kHz float32, at the speed of speech, then silence.
@@ -128,7 +132,7 @@ try:
                 return True
             time.sleep(0.2)
         return False
-    checks.append(("model loads (tiny on the CPU)", wait_log("model ready: tiny on cpu", 60)))
+    checks.append((f"model loads ({MODEL} on the CPU)", wait_log(f"model ready: {MODEL} on cpu", 120)))
     keys = display.Display()
     code = keys.keysym_to_keycode(XK.string_to_keysym("KP_Delete"))
     xtest.fake_input(keys, X.KeyPress, code)
@@ -145,6 +149,10 @@ try:
     deadline = time.monotonic() + 30
     while not app.pasted and time.monotonic() < deadline:
         time.sleep(0.2)
+    if LIVE:  # live words arrive while the key is held: the rest comes after the final pass
+        checks.append(("typing while speaking: words before the key went up", wait_log("first live words typed", 1)))
+        wait_log("typed; release -> done", 30)
+        time.sleep(0.3)
     text = "".join(app.pasted)
     errs, n = errors(item["text"], text)
     checks.append((f"the sentence arrives in the app (word errors {errs}/{n})", bool(text) and errs / n < 0.5))

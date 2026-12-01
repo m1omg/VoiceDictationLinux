@@ -585,6 +585,11 @@ scoring; Whisper in int8, Parakeet and Canary in 8-bit GGUF, 2026-12-01):
 | parakeet-v3 | 1.6 % | 6.2 % | 0.6–0.8 |
 | canary-1b-v2 | 3.2 % | 2.8 % | 1.3–1.6 |
 
+- **Typing while speaking with Parakeet Ultra, on that processor** (`tests/bench_live.py --quick`):
+  the first words after 1.8 s in English and 3.3 s in Slovak (instant typing: 1.3 s and 2.0 s), 96-100 %
+  typed before the key goes up, with the same words wrong as when the whole recording is transcribed at
+  once (1.3 % / 4.5 %, also over 60 s dictations); auto-detect is as fast, since there is no language to
+  wait for (0 of 12 sentences in the wrong one). large-v3-turbo needs a graphics card for this.
 - **Dictations that switch language** (10 of them, an English and a Slovak sentence 0.5 s apart, one
   pass each): Parakeet Ultra 4.7 % of the words wrong, Parakeet v3 7.2 %, without any language
   setting; Whisper and Canary with one language per dictation 55 % and 57 % (the other sentence comes

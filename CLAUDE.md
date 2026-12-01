@@ -528,7 +528,10 @@ input, `windows_paste.py`, and `e2e_desktop.py` / `e2e_x11.py`. It is started by
     or Metal devices, discrete first, llvmpipe ignored). Vulkan speed on the user's RTX 3060 and RX 6700
     XT is not measured yet; CPU numbers are in "Choosing a model".
   - `tests/unit_engines.py` (stand-in sessions and engine; a real pass on noise when a Parakeet model is
-    installed); `tests/bench_asr.py parakeet-ultra --cpu` works as for Whisper.
+    installed); `tests/bench_asr.py parakeet-ultra --cpu` works as for Whisper. `tests/bench_live.py
+    parakeet-ultra --cpu --quick` on the 4-core Xeon: first words 1.8 s en / 3.3 s sk (instant 1.3 / 2.0 s),
+    96-100 % typed before release, live WER = one-shot (1.3 % / 4.5 %), auto mode as fast (0/12 wrong).
+    `tests/e2e_x11.py` takes E2E_MODEL and E2E_LIVE=1: Parakeet Ultra, Canary and turbo 0/32 word errors.
 - **Menu features of 2026-12-01** (each switchable, as the user asked; `tests/unit_comfort.py`):
   - *Microphone*: `MICROPHONES` (pw-dump's Audio/Source nodes, pactl's sources without monitors,
     PortAudio's inputs of the default host API), read in the background at most every 5 s; the
