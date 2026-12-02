@@ -146,7 +146,7 @@ jobs:
         run: |
           Start-Process -WindowStyle Hidden -FilePath powershell -ArgumentList @("-NoProfile", "-ExecutionPolicy", "Bypass",
                         "-File", "$env:GITHUB_WORKSPACE\.github\close-sign-in-prompts.ps1")
-          Start-Sleep -Seconds 3
+          Start-Sleep -Seconds 10  # (ending them takes a few seconds: the tests start when the shell is quiet)
 
       - name: Clipboard and Shift+Insert
         timeout-minutes: 5
