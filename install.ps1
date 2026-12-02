@@ -7,7 +7,8 @@
 # It asks a few questions (language, speech model, key, large text), each with a suggestion for this
 # computer that Enter accepts. These answer them without asking: DICTATE_LANGUAGE=en|sk|auto,
 # DICTATE_MODEL=tiny|base|small|medium|large-v3-turbo, DICTATE_KEY=KP_Delete|Control_R|"Ctrl+Alt+D",
-# DICTATE_LARGE_UI=off|panel|both, DICTATE_KEEP=keep.
+# DICTATE_LARGE_UI=off|panel|both, DICTATE_KEEP=keep. On ARM64, DICTATE_CT2_WHEEL=<file> installs that
+# CTranslate2 wheel instead of the one from this repository's releases (to test a new build).
 #
 # Everything goes to %LOCALAPPDATA%\dictate (program, private Python, models, settings, log), plus
 # Start menu shortcuts "Dictate" and "Dictate Settings" and one in the Startup folder.
@@ -20,12 +21,17 @@ Set-StrictMode -Version 3
 $Src = $PSScriptRoot
 $D = Join-Path $env:LOCALAPPDATA "dictate"
 $UvVersion = "0.12.21"
-$UvZip = "uv-x86_64-pc-windows-msvc.zip"
+$UvZip = "uv-x86_64-pc-windows-msvc.zip"  # (ARM64: uv-aarch64-pc-windows-msvc.zip)
 # AMD GPUs: CTranslate2's ROCm build for Windows (update the checksum together with ctranslate2 in
 # requirements.txt) and AMD's ROCm 7 runtime wheels.
 $Ct2RocmZipSha256 = "43da4baa5feaee49f77e176277a9647f99c493173c81a0bc60f491cac97532c2"
 $RocmVersion = "7.14.1"
 $RocmWheels = "https://repo.amd.com/rocm/whl-multi-arch"
+# ARM64 (Snapdragon and other ARM PCs): CTranslate2 publishes no build for it, so a release of this
+# repository carries one (packaging/windows-arm64; rebuild it with ctranslate2 in requirements.txt or
+# $Python, then update both lines).
+$Ct2Arm64Release = "https://github.com/m1omg/VoiceDictationLinux/releases/download/ctranslate2-4.8.2-win-arm64"
+$Ct2Arm64Sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
 $Python = "3.14"
 
 function Say($Text) { Write-Host ""; Write-Host "==> $Text" -ForegroundColor Cyan }
@@ -73,9 +79,13 @@ function L([string]$En, [string]$Sk) {
     return [regex]::Replace($Sk, '\\u([0-9a-fA-F]{4})', { param($M) [string][char][Convert]::ToInt32($M.Groups[1].Value, 16) })
 }
 
-if ($env:PROCESSOR_ARCHITECTURE -ne "AMD64") {
-    throw "Sorry, only 64-bit Intel/AMD Windows is supported (this is $env:PROCESSOR_ARCHITECTURE)."
+# The processor as Windows knows it: WMI tells ARM64 (12) even to a PowerShell running under x64 emulation.
+$Arch = $env:PROCESSOR_ARCHITECTURE
+if (@(Get-CimInstance Win32_Processor | Where-Object { $_.Architecture -eq 12 }).Count -gt 0) { $Arch = "ARM64" }
+if ($Arch -ne "AMD64" -and $Arch -ne "ARM64") {
+    throw "Sorry, only 64-bit Windows is supported (this is $Arch)."
 }
+if ($Arch -eq "ARM64") { $UvZip = "uv-aarch64-pc-windows-msvc.zip" }
 
 # Keep every cache and download inside $D.
 $env:UV_CACHE_DIR = "$D\cache\uv"; $env:UV_PYTHON_INSTALL_DIR = "$D\python"
@@ -102,10 +112,11 @@ function Get-AmdTarget([string]$Name) {
 
 $Gpu = "none"; $AmdTarget = $null
 $Cards = @(Get-CimInstance Win32_VideoController | ForEach-Object { $_.Name })
-if ((Get-Command nvidia-smi -ErrorAction SilentlyContinue) -and (Invoke-Quiet { nvidia-smi -L }) -eq 0) {
+# (On ARM64 the model runs on the processor: CTranslate2 has no GPU code for it there.)
+if ($Arch -eq "AMD64" -and (Get-Command nvidia-smi -ErrorAction SilentlyContinue) -and (Invoke-Quiet { nvidia-smi -L }) -eq 0) {
     $Gpu = "nvidia"
 }
-if ($Gpu -eq "none") {
+if ($Gpu -eq "none" -and $Arch -eq "AMD64") {
     foreach ($Card in $Cards) {
         $Target = Get-AmdTarget $Card
         if ($Target) { $Gpu = "amd"; $AmdTarget = $Target; break }
@@ -130,6 +141,11 @@ Copy-Item -Force -Path "$Src\*.py", "$Src\requirements.txt", "$Src\requirements-
     "$Src\README.md" -Destination $D
 
 $Uv = "$D\bin\uv.exe"
+$Py = "$D\venv\Scripts\python.exe"
+if ($Arch -eq "ARM64" -and (Test-Path $Py) -and (& $Py -c "import sysconfig; print(sysconfig.get_platform())") -ne "win-arm64") {
+    # Installed under x64 emulation before ARM64 had its own CTranslate2: start again natively.
+    Remove-Item -Recurse -Force "$D\venv", $Uv -ErrorAction SilentlyContinue
+}
 if (-not (Test-Path $Uv)) {
     Say ((L "Downloading uv {0} (Python package manager, kept inside {1})" "S\u0165ahuje sa uv {0} (spr\u00e1vca bal\u00edkov Pythonu, ulo\u017een\u00fd v {1})") -f $UvVersion, $D)
     $Url = "https://github.com/astral-sh/uv/releases/download/$UvVersion/$UvZip"
@@ -143,7 +159,6 @@ if (-not (Test-Path $Uv)) {
     Remove-Item -Recurse -Force $Zip, "$Zip.sha256", "$D\cache\uv-zip"
 }
 
-$Py = "$D\venv\Scripts\python.exe"
 if (-not (Test-Path $Py)) {
     Say ((L "Private Python {0} (independent of any other Python on this PC)" "Vlastn\u00fd Python {0} (nez\u00e1visl\u00fd od in\u00fdch Pythonov na tomto PC)") -f $Python)
     & $Uv python install $Python
@@ -180,6 +195,27 @@ if ($Gpu -eq "nvidia") {
         $Packages += @("$Name @ $RocmWheels/$File")
     }
 }
+if ($Arch -eq "ARM64") {
+    # CTranslate2 has no Windows ARM64 build on PyPI: this repository's release, checked against its SHA-256.
+    $Ct2 = (Select-String -Path "$D\requirements.txt" -Pattern '^ctranslate2==([0-9.]+)').Matches[0].Groups[1].Value
+    $Tag = & $Py -c "import sys; print('cp%d%d' % sys.version_info[:2])"
+    $Wheel = $env:DICTATE_CT2_WHEEL
+    if (-not $Wheel) {
+        $Name = "ctranslate2-$Ct2-$Tag-$Tag-win_arm64.whl"
+        $Wheel = "$D\cache\arm64\$Name"
+        if (-not ((Test-Path $Wheel) -and (Get-FileHash -Algorithm SHA256 $Wheel).Hash -eq $Ct2Arm64Sha256.ToUpper())) {
+            Write-Host ((L "    CTranslate2 {0} for ARM64 processors (downloads about 6 MB)" "    CTranslate2 {0} pre procesory ARM64 (stiahne asi 6 MB)") -f $Ct2)
+            New-Item -ItemType Directory -Force -Path "$D\cache\arm64" | Out-Null
+            Invoke-WebRequest -UseBasicParsing -Uri "$Ct2Arm64Release/$Name" -OutFile "$Wheel.part"
+            if ((Get-FileHash -Algorithm SHA256 "$Wheel.part").Hash -ne $Ct2Arm64Sha256.ToUpper()) {
+                Remove-Item -Force "$Wheel.part"
+                throw "CTranslate2 for ARM64: checksum mismatch"
+            }
+            Move-Item -Force "$Wheel.part" $Wheel
+        }
+    }
+    $Packages += @($Wheel)
+}
 & $Uv pip install --only-binary av --python $Py @Packages
 if ($LASTEXITCODE -ne 0) { throw "installing the Python packages failed" }
 
@@ -194,7 +230,8 @@ if ((Invoke-Quiet { & $Py -c $Import }) -ne 0) {
     & $Py -c $Import
     if ($LASTEXITCODE -ne 0) {
         throw ("CTranslate2 can't load. Install the Microsoft Visual C++ Redistributable " +
-               "(https://aka.ms/vs/17/release/vc_redist.x64.exe), then run this installer again.")
+               "(https://aka.ms/vs/17/release/vc_redist.$(if ($Arch -eq 'ARM64') { 'arm64' } else { 'x64' }).exe), " +
+               "then run this installer again.")
     }
 }
 

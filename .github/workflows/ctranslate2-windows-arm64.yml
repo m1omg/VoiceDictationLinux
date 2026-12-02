@@ -1,0 +1,174 @@
+# Builds CTranslate2 (the engine that runs the speech models) for Windows on ARM64, which its project
+# doesn't publish (packaging/windows-arm64/build-ctranslate2.ps1), installs dictation with that wheel on
+# GitHub's ARM64 Windows machine and tests it there. When asked, it then publishes the wheel as a
+# release of this repository, which install.ps1 downloads on ARM64 (pinned there by its SHA-256).
+# Run it by hand after changing ctranslate2 in requirements.txt or $Python in install.ps1: Actions >
+# "CTranslate2 for Windows ARM64" > Run workflow, with "publish" ticked (and a new release name if a
+# release for this version exists already). Then put the release and the wheel's SHA-256 (in the
+# release notes) into install.ps1's $Ct2Arm64Release and $Ct2Arm64Sha256.
+name: CTranslate2 for Windows ARM64
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the wheel as a release when the tests pass
+        type: boolean
+        default: false
+      release:
+        description: Release name (default ctranslate2-VERSION-win-arm64; it must not exist yet)
+        type: string
+        default: ""
+      models:
+        description: Speech models to measure (space-separated)
+        type: string
+        default: tiny
+  push:  # (until this file is on the default branch, the only way to start it on a branch)
+    branches: [ccr-aaba5440-27nvue]
+    paths: [.github/workflows/ctranslate2-windows-arm64.yml, packaging/windows-arm64/**]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ctranslate2-arm64-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build
+    runs-on: windows-11-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: CTranslate2 and its wheel
+        shell: pwsh
+        run: packaging/windows-arm64/build-ctranslate2.ps1 -Out dist -Work "$env:RUNNER_TEMP\ct2"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ctranslate2-win-arm64
+          path: dist/*.whl
+          if-no-files-found: error
+
+  test:
+    name: Dictation with it
+    needs: build
+    runs-on: windows-11-arm
+    timeout-minutes: 75
+    env:
+      DICTATE_NO_AUTOSTART: "1"
+      DICTATE_UI_LANGUAGE: en
+      DICTATE_LANGUAGE: en
+      DICTATE_MODEL: tiny
+      DICTATE_LARGE_UI: "off"
+      DICTATE_KEY: KP_Delete
+      MODELS: ${{ inputs.models || 'tiny base small' }}
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: ctranslate2-win-arm64
+          path: wheel
+
+      - name: Install with this wheel (as install.cmd runs it)
+        run: |
+          $env:DICTATE_CT2_WHEEL = (Get-ChildItem wheel\*.whl | Select-Object -First 1).FullName
+          powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1
+
+      - name: dictate.py --check
+        run: |
+          $D = "$env:LOCALAPPDATA\dictate"
+          $Out = & "$D\venv\Scripts\python.exe" -X utf8 "$D\dictate.py" --check
+          $Out
+          # This machine has no microphone.
+          if ($Out | Where-Object { $_ -like "FAIL*" -and $_ -notlike "FAIL microphone*" }) { exit 1 }
+          exit 0
+
+      - name: The copy the installer started loads its model
+        timeout-minutes: 6
+        run: |
+          $D = "$env:LOCALAPPDATA\dictate"
+          $Log = "$D\dictate.log"
+          for ($i = 0; $i -lt 180; $i++) {
+            if ((Test-Path $Log) -and (Select-String -Path $Log -Pattern "model ready", "Traceback" -Quiet)) { break }
+            Start-Sleep -Seconds 1
+          }
+          Get-Content $Log
+          if (-not (Select-String -Path $Log -Pattern "model ready" -Quiet)) { Write-Host "no model loaded"; exit 1 }
+          if (Select-String -Path $Log -Pattern "Traceback" -Quiet) { Write-Host "an error in the log"; exit 1 }
+          New-Item -ItemType Directory -Force "$D\run" | Out-Null
+          Set-Content -Path "$D\run\dictate-command" -Value "quit"
+          for ($i = 0; $i -lt 20; $i++) {
+            $Running = @(Get-CimInstance Win32_Process -Filter "Name = 'pythonw.exe'" |
+              Where-Object { $_.CommandLine -like "*dictate.py*" })
+            if ($Running.Count -eq 0) { break }
+            Start-Sleep -Seconds 1
+          }
+          if ($Running.Count -ne 0) { Write-Host "still running"; exit 1 }
+          exit 0
+
+      - name: Accuracy and speed (FLEURS)
+        run: |
+          $Py = "$env:LOCALAPPDATA\dictate\venv\Scripts\python.exe"
+          & $Py -c "import ctranslate2, platform; print(platform.machine(), ctranslate2.__version__, ctranslate2.get_supported_compute_types('cpu'))"
+          & $Py -X utf8 tests\fetch_fleurs.py
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $Models = @($env:MODELS -split '\s+' | Where-Object { $_ })
+          & $Py -X utf8 "$env:LOCALAPPDATA\dictate\dictate.py" --download @Models
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          foreach ($Model in $Models) {
+            & $Py -X utf8 tests\bench_asr.py $Model --cpu
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+          }
+
+      - name: Whole dictations (stand-in microphone)
+        timeout-minutes: 10
+        run: |
+          & "$env:LOCALAPPDATA\dictate\venv\Scripts\python.exe" -X utf8 tests\e2e_desktop.py
+
+  publish:
+    name: Publish as a release
+    needs: test
+    if: inputs.publish || contains(github.event.head_commit.message, '[publish ctranslate2]')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ctranslate2-win-arm64
+          path: wheel
+
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ inputs.release }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -eu
+          wheel=$(ls wheel/*.whl)
+          name=$(basename "$wheel")
+          version=$(echo "$name" | cut -d- -f2)
+          tag=${RELEASE:-ctranslate2-$version-win-arm64}
+          sum=$(sha256sum "$wheel" | cut -d' ' -f1)
+          {
+            echo "CTranslate2 $version ([OpenNMT/CTranslate2](https://github.com/OpenNMT/CTranslate2) v$version)"
+            echo "for Windows on ARM64 (Snapdragon and other ARM PCs), which CTranslate2 doesn't publish."
+            echo "install.ps1 downloads it on ARM64 Windows."
+            echo
+            echo "Built with clang-cl and Ruy by \`packaging/windows-arm64/build-ctranslate2.ps1\` and"
+            echo "tested with dictation in $RUN."
+            echo
+            echo "SHA-256: \`$sum\`  $name"
+            echo
+            echo "CTranslate2, Ruy, cpuinfo and spdlog licenses: \`ctranslate2/LICENSES.txt\` in the wheel."
+          } > notes.md
+          gh release create "$tag" "$wheel" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "CTranslate2 $version for Windows on ARM64" --notes-file notes.md --latest=false
+          echo "$tag: $sum  $name" >> "$GITHUB_STEP_SUMMARY"
