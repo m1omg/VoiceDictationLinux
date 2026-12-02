@@ -31,6 +31,14 @@ Log: `journalctl --user -u dictate -n 50` (GNOME) or `~/.local/share/dictate/dic
 ## Windows 10 or 11
 Install: double-click `install.cmd` in the unpacked folder (no administrator rights needed). Enter
 accepts each suggestion. Depending on the graphics card it downloads about 0.5–4 GB.
+
+On an ARM64 PC (Snapdragon X and others) everything below is the same, except that the model
+always runs on the processor (step 7: no *Graphics card*). Please also send how fast it is with
+the model you chose, from a Command Prompt in the unpacked folder (a few minutes, no windows):
+```
+%LOCALAPPDATA%\dictate\venv\Scripts\python.exe tests\fetch_fleurs.py
+%LOCALAPPDATA%\dictate\venv\Scripts\python.exe tests\bench_asr.py --cpu
+```
 1. In Notepad: hold the dictation key (numpad Del, or Right Ctrl on a laptop), say a sentence,
    release: the text is typed. Then tap, speak, tap.
 2. The same in Windows Terminal and in a text field in a browser.

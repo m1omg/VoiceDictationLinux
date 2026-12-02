@@ -98,6 +98,9 @@ Invoke-Checked {  # (quoted: PowerShell splits an unquoted -DX=3.5 at the dot)
 if (-not (Test-Path "$Build\kernels_neon.cc")) { throw "CMake did not take this for an ARM64 build" }
 Invoke-Checked { cmake --build $Build --parallel }
 Invoke-Checked { cmake --install $Build }
+# Ruy picks its int8 code by what cpuinfo finds: "dot product" here means the fast one.
+Invoke-Checked { cmake --build $Build --target isa-info }
+& (Get-ChildItem -Recurse -Path $Build -Filter isa-info.exe | Select-Object -First 1).FullName | Select-String -Pattern "dot|i8mm|NEON|ARM"
 
 $Dll = "$Install\bin\ctranslate2.dll"
 $Deps = @(& dumpbin /nologo /dependents $Dll | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^\S+\.dll$' })
@@ -119,6 +122,7 @@ $Licenses += "==== msvcp140*.dll ====`r`n`r`nMicrosoft Visual C++ runtime, redis
 Edit-File "$Src\python\setup.py" 'package_data["ctranslate2"] = ["*.dll"]' 'package_data["ctranslate2"] = ["*.dll", "LICENSES.txt"]'
 
 Write-Host "== uv $UvVersion and Python $Python"
+$PythonRequest = "cpython-$Python-windows-aarch64-none"  # (uv would take the x64 one: emulated)
 $Uv = "$Work\uv\uv.exe"
 if (-not (Test-Path $Uv)) {
     $Url = "https://github.com/astral-sh/uv/releases/download/$UvVersion/uv-aarch64-pc-windows-msvc.zip"
@@ -138,13 +142,13 @@ Copy-Item -Force "$Src\README.md" "$Src\python\"
 $env:CTRANSLATE2_ROOT = $Install
 $env:DISTUTILS_USE_SDK = "1"  # setuptools takes cl.exe from this environment
 $env:CL = "/D_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR"
-Invoke-Checked { & $Uv build --wheel --python $Python --out-dir $Out "$Src\python" }
+Invoke-Checked { & $Uv build --wheel --python $PythonRequest --out-dir $Out "$Src\python" }
 Remove-Item Env:CL
 
 Write-Host "== Check"
 $Wheel = Get-ChildItem "$Out\ctranslate2-$Version-*-win_arm64.whl" | Select-Object -First 1
 if (-not $Wheel) { throw "no win_arm64 wheel in $Out" }
-Invoke-Checked { & $Uv venv --quiet --python $Python "$Work\venv" }
+Invoke-Checked { & $Uv venv --quiet --python $PythonRequest "$Work\venv" }
 Invoke-Checked { & $Uv pip install --quiet --python "$Work\venv\Scripts\python.exe" $Wheel.FullName }
 $Check = "import ctranslate2; t = ctranslate2.get_supported_compute_types('cpu'); " +
          "print(ctranslate2.__version__, sorted(t)); assert 'int8' in t and 'float32' in t"

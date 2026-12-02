@@ -58,7 +58,8 @@ the processor, about 4 GB with large-v3-turbo on an NVIDIA GPU, about 6.5 GB on 
   needs the *AppIndicator and KStatusNotifierItem Support* extension.
 
 **Windows**
-- Windows 10 or 11, 64-bit, with an Intel or AMD processor.
+- Windows 10 or 11, 64-bit, with an Intel or AMD processor; or Windows 11 on an ARM64 PC
+  (Snapdragon X and others), where the model runs on the processor.
 - **Graphics card (optional):** an NVIDIA GPU with a current driver, or an AMD Radeon RX 6800 / 6900,
   RX 7000 or RX 9000 series card, or a Radeon 880M / 890M / 8060S. Other graphics (Intel, other
   AMD cards) can't run the model: it runs on the processor instead.
@@ -394,6 +395,7 @@ key ──► recorder ──► Whisper ──► text ──► clipboard ─�
 | Cinnamon (LMDE, Mint), XFCE, MATE, X11 | **tested** (Cinnamon 6.6, LMDE 7, RX 6700 XT) |
 | Sway, Hyprland, other wlroots | not supported yet |
 | Windows 10 / 11 | automated tests pass on GitHub's Windows Server 2025 machines; not yet tried by a person; NVIDIA and AMD graphics not yet tested |
+| Windows 11 on ARM64 (Snapdragon X, …) | automated tests pass on GitHub's Windows 11 ARM64 machines; not yet tried by a person |
 | macOS 11+ | automated tests pass on GitHub's macOS 15 machines (Intel and Apple silicon); not yet tried by a person |
 
 The automated tests (`.github/workflows/platforms.yml`, started by hand in the Actions tab) install
@@ -555,9 +557,9 @@ python3 tests/fetch_fleurs.py                                  # ~27 MB of test 
     If it's listed and switched on but still deaf, remove it with − and run `bash install.sh` again.
   - Also check the log.
 - **Windows: the icon is missing.** It's under the **^** arrow next to the clock.
-- **Windows: "CTranslate2 can't load".** Install the
-  [Microsoft Visual C++ Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe), then run
-  `install.cmd` again.
+- **Windows: "CTranslate2 can't load".** Install the Microsoft Visual C++ Redistributable
+  ([Intel/AMD](https://aka.ms/vs/17/release/vc_redist.x64.exe),
+  [ARM64](https://aka.ms/vs/17/release/vc_redist.arm64.exe)), then run `install.cmd` again.
 - **Stuck on "Transcribing…".** If a model pass hangs, dictation restarts itself after about
   30 s (a notification says so) and writes every thread's stack to its log. That dictation is
   lost. Keep the log lines starting at `a model pass has run for`; they show where it hung.

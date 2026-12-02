@@ -161,9 +161,11 @@ if (-not (Test-Path $Uv)) {
 
 if (-not (Test-Path $Py)) {
     Say ((L "Private Python {0} (independent of any other Python on this PC)" "Vlastn\u00fd Python {0} (nez\u00e1visl\u00fd od in\u00fdch Pythonov na tomto PC)") -f $Python)
-    & $Uv python install $Python
+    # (On ARM64 uv would take the x64 build, which runs emulated: name the ARM64 one.)
+    $PythonRequest = if ($Arch -eq "ARM64") { "cpython-$Python-windows-aarch64-none" } else { $Python }
+    & $Uv python install $PythonRequest
     if ($LASTEXITCODE -ne 0) { throw "uv python install failed" }
-    & $Uv venv --python $Python "$D\venv"
+    & $Uv venv --python $PythonRequest "$D\venv"
     if ($LASTEXITCODE -ne 0) { throw "uv venv failed" }
 }
 

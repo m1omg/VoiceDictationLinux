@@ -4,9 +4,9 @@ You are helping someone install push-to-talk dictation from this repository: hol
 (numpad Del by default), speak, release, and the text is typed into the focused app. README.md
 describes the features; this file is your playbook for installing, adapting and verifying it, on
 Linux, Windows and macOS. It works out of the box on GNOME Wayland with an NVIDIA GPU and on
-Cinnamon X11 (LMDE 7) with an AMD GPU. Windows and macOS pass automated tests on GitHub's machines
-(processor only) but haven't been used by a person yet; other Linux desktops have code paths that
-still need a first real test.
+Cinnamon X11 (LMDE 7) with an AMD GPU. Windows (Intel/AMD and ARM64) and macOS pass automated tests
+on GitHub's machines (processor only) but haven't been used by a person yet; other Linux desktops
+have code paths that still need a first real test.
 
 ## Ground rules
 - **Dictation may be an accessibility need.**
@@ -69,12 +69,13 @@ sw_vers; uname -m; sysctl -n machdep.cpu.brand_string hw.physicalcpu hw.memsize
 | Cinnamon / XFCE / MATE, X11 (e.g. **LMDE**, Mint) | backend `x11`; tested on Cinnamon; see "X11" below |
 | Sway / Hyprland / other wlroots | not supported yet (no GlobalShortcuts portal); see "wlroots" |
 | Windows 10/11 x64 | `install.cmd`; see "Windows" below |
+| Windows 11 ARM64 (Snapdragon X and other ARM PCs) | `install.cmd`; processor only, CTranslate2 from this repository's release; see "Windows" below |
 | macOS 11+ (Intel or Apple silicon) | `bash install.sh`; processor only; see "macOS" below |
 | NVIDIA GPU and driver (Linux, Windows) | large-v3-turbo on CUDA, live typing available |
 | AMD RX 6000 or newer on Linux (gfx103x, gfx110x, gfx115x, gfx120x) | large-v3-turbo on ROCm, live typing available; ~3.5 GB more download |
 | AMD on Windows | only gfx1030 (RX 6800/6900), gfx1100-1102 (RX 7000), gfx1150/1151, gfx1200/1201 (RX 9000): no `HSA_OVERRIDE_GFX_VERSION` there; others run on the processor |
 | AMD, but `/dev/kfd` not accessible (Linux) | user adds the udev rule (README → Troubleshooting); works at once |
-| No usable GPU (Intel, older AMD, Mac, none) | processor: see "Choosing a model" |
+| No usable GPU (Intel, older AMD, Mac, Windows on ARM64, none) | processor: see "Choosing a model" |
 | Neither `pw-record` nor `parecord` (Linux) | user installs one. Debian/LMDE: `sudo apt install pipewire-bin` or `pulseaudio-utils`. Bazzite already has PipeWire. |
 | `/dev/uinput` not writable (Wayland only) | user adds a udev rule (README → Troubleshooting) and reboots |
 
@@ -147,11 +148,13 @@ journalctl --user -u dictate -n 30              # or: tail $D/dictate.log  (auto
 log is `%LOCALAPPDATA%\dictate\dictate.log`. **macOS:** `~/Library/Application Support/dictate`.
 `--check` reports `FAIL microphone` on a machine without one (CI).
 
-**GitHub Actions:** `.github/workflows/platforms.yml` runs all of this on Windows, macOS (Intel and
-Apple silicon) and Ubuntu: non-interactive install with tiny, `--check`, unit tests, the copy the
-installer started (and stopping it), FLEURS accuracy and speed for the models in its `models`
-input, `windows_paste.py`, and `e2e_desktop.py` / `e2e_x11.py`. It is started by hand (Actions →
-"Windows, macOS and Linux" → Run workflow) once it is on the default branch.
+**GitHub Actions:** `.github/workflows/platforms.yml` runs all of this on Windows (Intel/AMD and
+ARM64), macOS (Intel and Apple silicon) and Ubuntu: non-interactive install with tiny, `--check`,
+unit tests, the copy the installer started (and stopping it), FLEURS accuracy and speed for the
+models in its `models` input, `windows_paste.py`, and `e2e_desktop.py` / `e2e_x11.py`. It is
+started by hand (Actions → "Windows, macOS and Linux" → Run workflow) once it is on the default
+branch. `.github/workflows/ctranslate2-windows-arm64.yml` builds and publishes CTranslate2 for
+Windows on ARM64 (see "Windows" below).
 
 ## 5. Verify with the user (one short session; announce it first)
 1. **Linux Wayland:** the first start shows the desktop's shortcut dialog, which they approve.
@@ -234,6 +237,24 @@ input, `windows_paste.py`, and `e2e_desktop.py` / `e2e_x11.py`. It is started by
     `$ErrorActionPreference = "Stop"` becomes an error (hence `Invoke-Quiet`), TLS 1.2 is switched
     on, and a running copy is stopped first because Windows keeps its DLLs locked. If
     `import ctranslate2` fails, the Visual C++ runtime from onnxruntime is copied next to it.
+  - **ARM64** (Snapdragon X and other ARM PCs): everything runs natively (ARM64 uv and Python), the
+    model on the processor. install.ps1 tells ARM64 by WMI (`Win32_Processor.Architecture` 12),
+    which holds under x64 emulation too; a venv made under emulation is replaced.
+    - PyPI has ARM64 wheels of every package but CTranslate2, so
+      `packaging/windows-arm64/build-ctranslate2.ps1` builds it, and
+      `.github/workflows/ctranslate2-windows-arm64.yml` (on `windows-11-arm`) builds it, installs
+      dictation with it, tests that, and publishes the wheel as a release of this repository.
+      install.ps1 downloads it from `$Ct2Arm64Release`, checked against `$Ct2Arm64Sha256`
+      (`DICTATE_CT2_WHEEL=<file>` installs a local wheel instead).
+    - After a new ctranslate2 in requirements.txt or a new `$Python`: pin the tag's commit in the
+      build script, run the workflow with *publish* (a new release name if one exists for that
+      version: installs pinned to the old file must keep working), then update both pins.
+    - How it is built: clang-cl, as Ruy's ARM64 kernels are GCC-style inline assembly behind
+      `__aarch64__` (MSVC's cl defines neither, and Ruy then runs its plain C++); Ruy for int8 and
+      float32 matrix products; no OpenMP (CTranslate2's own thread pool, as in its macOS ARM64
+      wheels); a newer cpuinfo, as Ruy's own predates Windows on ARM64 and can't see the
+      dot-product instructions; CTranslate2's CMake taught that Windows calls the processor
+      "ARM64"; `msvcp140.dll` in the wheel, as onnxruntime's ARM64 wheel has none to copy.
 - **macOS** (`macos.py`, pyobjc):
   - Permissions belong to `Dictate.app`, a stay-open AppleScript applet (`osacompile -s`) that
     starts Python and quits when it ends; macOS asks in its name. Its Info.plist gets the bundle id,
