@@ -121,6 +121,12 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit 1 }
           }
 
+      - name: Close "Microsoft account" windows while the window tests run (the ARM64 machine's Windows 11 opens one)
+        if: matrix.os == 'windows-11-arm'
+        run: |
+          Start-Process -WindowStyle Hidden -FilePath powershell -ArgumentList @("-NoProfile", "-ExecutionPolicy", "Bypass",
+                        "-File", "$env:GITHUB_WORKSPACE\.github\close-sign-in-prompts.ps1")
+
       - name: Clipboard and Shift+Insert
         timeout-minutes: 5
         run: |
@@ -135,6 +141,10 @@ jobs:
         timeout-minutes: 5
         run: |
           & "$env:LOCALAPPDATA\dictate\venv\Scripts\python.exe" -X utf8 tests\bigui_window.py
+
+      - name: Sign-in windows closed meanwhile
+        if: always() && matrix.os == 'windows-11-arm'
+        run: Get-Content -ErrorAction SilentlyContinue "$env:RUNNER_TEMP\sign-in-prompts.log"
 
       - name: Screenshots
         if: always()
