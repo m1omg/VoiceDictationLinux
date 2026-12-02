@@ -76,6 +76,17 @@ jobs:
           name: ctranslate2-win-arm64
           path: wheel
 
+      - name: No sign-in prompts (GitHub's Windows 11 machine shows a "Microsoft account" window that takes the focus)
+        run: |
+          foreach ($Key in "HKCU:\Software\Microsoft\Windows\CurrentVersion\UserProfileEngagement",
+                           "HKCU:\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager") {
+            New-Item -Force -Path $Key | Out-Null
+          }
+          Set-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\UserProfileEngagement" -Name ScoobeSystemSettingEnabled -Value 0 -Type DWord
+          foreach ($Name in "SubscribedContent-310093Enabled", "SubscribedContent-338389Enabled", "SoftLandingEnabled") {
+            Set-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager" -Name $Name -Value 0 -Type DWord
+          }
+
       - name: Install with this wheel (as install.cmd runs it)
         timeout-minutes: 25
         run: |
@@ -128,6 +139,13 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit 1 }
           }
 
+      - name: Windows open now; a "Microsoft account" prompt is closed (it would take the focus)
+        run: |
+          Get-Process | Where-Object { $_.MainWindowTitle } | ForEach-Object { "{0} {1}: {2}" -f $_.Id, $_.ProcessName, $_.MainWindowTitle }
+          Get-Process | Where-Object { $_.MainWindowTitle -eq "Microsoft account" } |
+            ForEach-Object { "closing {0} ({1}): {2}" -f $_.ProcessName, $_.Id, $_.CloseMainWindow() }
+          Start-Sleep -Seconds 2
+
       - name: Clipboard and Shift+Insert
         timeout-minutes: 5
         run: |
@@ -138,6 +156,11 @@ jobs:
         timeout-minutes: 10
         run: |
           & "$env:LOCALAPPDATA\dictate\venv\Scripts\python.exe" -X utf8 tests\e2e_desktop.py
+
+      - name: Windows open at the end
+        if: always()
+        run: |
+          Get-Process | Where-Object { $_.MainWindowTitle } | ForEach-Object { "{0} {1}: {2}" -f $_.Id, $_.ProcessName, $_.MainWindowTitle }
 
       - name: Screenshots
         if: always()

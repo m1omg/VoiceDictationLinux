@@ -192,6 +192,11 @@ def focused_window():
     ctypes.windll.user32.GetWindowTextW(hwnd, title, 200)
     ctypes.windll.user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
     who = "this test" if pid.value == os.getpid() else "dictation" if daemon and pid.value == daemon.pid else "another process"
+    try:
+        import psutil
+        who += f", {psutil.Process(pid.value).name()}"
+    except Exception:
+        pass
     return f"{title.value!r}, {who} (pid {pid.value})"
 
 
