@@ -87,12 +87,12 @@ Edit-File "$Src\CMakeLists.txt" '/W4 /d2FH4-' '/W1'  # (an x64 MSVC flag; and /W
 Write-Host "== The library (clang-cl)"
 $env:CFLAGS = "/D_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR"
 $env:CXXFLAGS = $env:CFLAGS
-Invoke-Checked {
-    cmake -S $Src -B $Build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 `
-        -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl `
-        -DCMAKE_C_COMPILER_TARGET=aarch64-pc-windows-msvc -DCMAKE_CXX_COMPILER_TARGET=aarch64-pc-windows-msvc `
+Invoke-Checked {  # (quoted: PowerShell splits an unquoted -DX=3.5 at the dot)
+    cmake -S $Src -B $Build -G Ninja "-DCMAKE_BUILD_TYPE=Release" "-DCMAKE_POLICY_VERSION_MINIMUM=3.5" `
+        "-DCMAKE_C_COMPILER=clang-cl" "-DCMAKE_CXX_COMPILER=clang-cl" `
+        "-DCMAKE_C_COMPILER_TARGET=aarch64-pc-windows-msvc" "-DCMAKE_CXX_COMPILER_TARGET=aarch64-pc-windows-msvc" `
         "-DCMAKE_INSTALL_PREFIX=$Install" `
-        -DBUILD_CLI=OFF -DWITH_MKL=OFF -DWITH_DNNL=OFF -DWITH_RUY=ON -DOPENMP_RUNTIME=NONE
+        "-DBUILD_CLI=OFF" "-DWITH_MKL=OFF" "-DWITH_DNNL=OFF" "-DWITH_RUY=ON" "-DOPENMP_RUNTIME=NONE"
 }
 # configure_file() writes the NEON kernels only for an ARM64 build.
 if (-not (Test-Path "$Build\kernels_neon.cc")) { throw "CMake did not take this for an ARM64 build" }
