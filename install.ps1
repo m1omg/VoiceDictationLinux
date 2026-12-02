@@ -31,7 +31,7 @@ $RocmWheels = "https://repo.amd.com/rocm/whl-multi-arch"
 # repository carries one (packaging/windows-arm64; rebuild it with ctranslate2 in requirements.txt or
 # $Python, then update both lines).
 $Ct2Arm64Release = "https://github.com/m1omg/VoiceDictationLinux/releases/download/ctranslate2-4.8.2-win-arm64"
-$Ct2Arm64Sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+$Ct2Arm64Sha256 = "a49b85578ca718497c33b96bedfa2e0b9528e8b26dbf21944d925a778408bca8"
 $Python = "3.14"
 
 function Say($Text) { Write-Host ""; Write-Host "==> $Text" -ForegroundColor Cyan }
