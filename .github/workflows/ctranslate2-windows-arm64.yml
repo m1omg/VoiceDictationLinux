@@ -139,12 +139,21 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit 1 }
           }
 
-      - name: Windows open now; a "Microsoft account" prompt is closed (it would take the focus)
+      - name: Close "Microsoft account" prompts while the window tests run (they would take the focus)
         run: |
+          Set-Content -Path "$env:RUNNER_TEMP\close-prompts.ps1" -Value @'
+          while ($true) {
+              foreach ($P in @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -eq "Microsoft account" })) {
+                  $Asked = $P.CloseMainWindow()
+                  Start-Sleep -Milliseconds 500
+                  if (-not $P.HasExited) { Stop-Process -Id $P.Id -Force -ErrorAction SilentlyContinue }
+                  Add-Content -Path "$env:RUNNER_TEMP\prompts.log" -Value ("{0} closed {1} ({2}), asked: {3}" -f (Get-Date -Format "HH:mm:ss.fff"), $P.ProcessName, $P.Id, $Asked)
+              }
+              Start-Sleep -Milliseconds 250
+          }
+          '@
+          Start-Process -WindowStyle Hidden -FilePath powershell -ArgumentList @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "$env:RUNNER_TEMP\close-prompts.ps1")
           Get-Process | Where-Object { $_.MainWindowTitle } | ForEach-Object { "{0} {1}: {2}" -f $_.Id, $_.ProcessName, $_.MainWindowTitle }
-          Get-Process | Where-Object { $_.MainWindowTitle -eq "Microsoft account" } |
-            ForEach-Object { "closing {0} ({1}): {2}" -f $_.ProcessName, $_.Id, $_.CloseMainWindow() }
-          Start-Sleep -Seconds 2
 
       - name: Clipboard and Shift+Insert
         timeout-minutes: 5
@@ -157,10 +166,11 @@ jobs:
         run: |
           & "$env:LOCALAPPDATA\dictate\venv\Scripts\python.exe" -X utf8 tests\e2e_desktop.py
 
-      - name: Windows open at the end
+      - name: Windows open at the end, prompts closed meanwhile
         if: always()
         run: |
           Get-Process | Where-Object { $_.MainWindowTitle } | ForEach-Object { "{0} {1}: {2}" -f $_.Id, $_.ProcessName, $_.MainWindowTitle }
+          Get-Content -ErrorAction SilentlyContinue "$env:RUNNER_TEMP\prompts.log"
 
       - name: Screenshots
         if: always()

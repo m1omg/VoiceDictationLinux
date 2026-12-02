@@ -460,11 +460,11 @@ round int8 arithmetic slightly differently):
 
 | Model | English | Slovak |
 |---|---|---|
-| tiny | 8.8 % | 78–79 % |
-| base | 5.5–6.2 % | 70–73 % |
+| tiny | 8.8 % | 77.5–79 % |
+| base | 5.5–6.2 % | 70–75 % |
 | small | 3.2–4.5 % | 32–36 % |
 | medium | 3.2 % | 15 % |
-| large-v3-turbo | 3.9 % | 7.0 % |
+| large-v3-turbo | 3.9 % | 6.8–7.0 % |
 
 Seconds per ~9 s English sentence (a Slovak one takes up to 40 % longer):
 
@@ -475,9 +475,11 @@ Seconds per ~9 s English sentence (a Slovak one takes up to 40 % longer):
 | GitHub's Windows machine (4 vCPU) | 0.48 | 0.95 | 3.16 | | |
 | GitHub's Mac, Intel (4 cores) | 0.79 | 1.02 | 3.57 | | |
 | GitHub's Mac, Apple M1 (3 cores) | 0.34 | 0.65 | 1.86 | | |
+| GitHub's Windows ARM64 machine (4 vCPU) | 0.47 | 0.82 | 2.44 | | 8.53 |
 
 A 2-core laptop such as a 2017 MacBook Air hasn't been measured yet; expect it to be slower than
-these. `tests/bench_asr.py MODEL --cpu` measures any machine.
+these. Nor has a Snapdragon X laptop (8–12 cores; GitHub's ARM64 machine has 4).
+`tests/bench_asr.py MODEL --cpu` measures any machine.
 
 Reproduce with the scripts in `tests/`. They need no microphone, windows or user:
 ```bash
