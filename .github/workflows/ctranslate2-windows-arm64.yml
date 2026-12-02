@@ -25,7 +25,8 @@ on:
         default: tiny
   push:  # (until this file is on the default branch, the only way to start it on a branch)
     branches: [ccr-aaba5440-27nvue]
-    paths: [.github/workflows/ctranslate2-windows-arm64.yml, .github/close-sign-in-prompts.ps1, packaging/windows-arm64/**]
+    paths: [.github/workflows/ctranslate2-windows-arm64.yml, .github/close-sign-in-prompts.ps1, packaging/windows-arm64/**,
+            tests/fetch_fleurs.py, tests/windows_paste.py, tests/e2e_desktop.py]
 
 permissions:
   contents: read
