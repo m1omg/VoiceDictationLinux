@@ -206,7 +206,7 @@ if ($Arch -eq "ARM64") {
         $Name = "ctranslate2-$Ct2-$Tag-$Tag-win_arm64.whl"
         $Wheel = "$D\cache\arm64\$Name"
         if (-not ((Test-Path $Wheel) -and (Get-FileHash -Algorithm SHA256 $Wheel).Hash -eq $Ct2Arm64Sha256.ToUpper())) {
-            Write-Host ((L "    CTranslate2 {0} for ARM64 processors (downloads about 6 MB)" "    CTranslate2 {0} pre procesory ARM64 (stiahne asi 6 MB)") -f $Ct2)
+            Write-Host ((L "    CTranslate2 {0} for ARM64 processors (downloads about 2 MB)" "    CTranslate2 {0} pre procesory ARM64 (stiahne asi 2 MB)") -f $Ct2)
             New-Item -ItemType Directory -Force -Path "$D\cache\arm64" | Out-Null
             Invoke-WebRequest -UseBasicParsing -Uri "$Ct2Arm64Release/$Name" -OutFile "$Wheel.part"
             if ((Get-FileHash -Algorithm SHA256 "$Wheel.part").Hash -ne $Ct2Arm64Sha256.ToUpper()) {
@@ -218,7 +218,10 @@ if ($Arch -eq "ARM64") {
     }
     $Packages += @($Wheel)
 }
-& $Uv pip install --only-binary av --python $Py @Packages
+# Built packages only (an ARM64 PC has no compiler, and fewer packages have ARM64 builds: uv then
+# takes an older version that has one).
+$OnlyBinary = if ($Arch -eq "ARM64") { ":all:" } else { "av" }
+& $Uv pip install --only-binary $OnlyBinary --python $Py @Packages
 if ($LASTEXITCODE -ne 0) { throw "installing the Python packages failed" }
 
 # CTranslate2 needs the Visual C++ runtime (msvcp140.dll), which a fresh Windows may lack: onnxruntime

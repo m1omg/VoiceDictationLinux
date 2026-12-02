@@ -618,5 +618,6 @@ verify it, with as little of your time and typing as possible.
 [whisper-streaming](https://github.com/ufal/whisper_streaming), [jeepney](https://gitlab.com/takluyver/jeepney),
 [python-xlib](https://github.com/python-xlib/python-xlib), [pystray](https://github.com/moses-palmer/pystray),
 [python-sounddevice](https://github.com/spatialaudio/python-sounddevice) (PortAudio), [PyObjC](https://github.com/ronaldoussoren/pyobjc),
-[Pillow](https://github.com/python-pillow/Pillow), [psutil](https://github.com/giampaolo/psutil), [uv](https://github.com/astral-sh/uv).
+[Pillow](https://github.com/python-pillow/Pillow), [psutil](https://github.com/giampaolo/psutil), [uv](https://github.com/astral-sh/uv);
+in the Windows ARM64 build of CTranslate2, [Ruy](https://github.com/google/ruy) and [cpuinfo](https://github.com/pytorch/cpuinfo).
 Benchmarks use Google's FLEURS dataset (CC BY 4.0).

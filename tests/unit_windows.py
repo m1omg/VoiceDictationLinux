@@ -7,6 +7,7 @@ of our own key, and Alt combinations that must not open menus.
     python3 tests/unit_windows.py        (any 64-bit Python 3.11+)
 """
 import ctypes
+import re
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -98,6 +99,19 @@ theirs = w.KBDLLHOOKSTRUCT(vkCode=0x2E, scanCode=0x53, flags=INJECTED, dwExtraIn
 check("our own numpad Del passes", (h._callback(0, w.WM_KEYDOWN, ctypes.addressof(ours)), events), (0, []))
 check("one sent by another program is taken", (h._callback(0, w.WM_KEYDOWN, ctypes.addressof(theirs)), events),
       (1, ["press"]))
+
+# install.ps1's pins for the Windows ARM64 build of CTranslate2 (packaging/windows-arm64): a release
+# for the version requirements.txt asks for, a real checksum, and the build script knows that version.
+ROOT = Path(__file__).resolve().parent.parent
+ps1 = (ROOT / "install.ps1").read_text(encoding="ascii")
+version = re.search(r"^ctranslate2==([0-9.]+)", (ROOT / "requirements.txt").read_text(), re.M)[1]
+release = re.search(r'^\$Ct2Arm64Release = "([^"]+)"', ps1, re.M)[1]
+sha256 = re.search(r'^\$Ct2Arm64Sha256 = "([^"]+)"', ps1, re.M)[1]
+check("install.ps1: the ARM64 release is for requirements.txt's ctranslate2",
+      release.rsplit("/", 1)[-1].startswith(f"ctranslate2-{version}-"), True)
+check("install.ps1: the ARM64 wheel's SHA-256 is set", bool(re.fullmatch("[0-9a-f]{64}", sha256)) and set(sha256) != {"0"}, True)
+check("build-ctranslate2.ps1 has the commit of that version",
+      f'"{version}" = "' in (ROOT / "packaging/windows-arm64/build-ctranslate2.ps1").read_text(encoding="ascii"), True)
 
 for name, good, got, want in checks:
     print(f"{'ok  ' if good else 'FAIL'} {name}" + ("" if good else f": got {got!r}, want {want!r}"))

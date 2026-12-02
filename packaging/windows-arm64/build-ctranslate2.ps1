@@ -15,7 +15,11 @@
 #   (CTranslate2 then uses its own thread pool), as in CTranslate2's macOS ARM64 wheels.
 # - Ruy's copy of cpuinfo predates Windows on ARM64: with it, Ruy can't see the dot-product instructions
 #   (ARMv8.2: every Snapdragon X) and uses its slower int8 code. A newer cpuinfo is pinned below.
-# - CTranslate2's CMake looks for "arm64" or "aarch64"; CMake calls this processor "ARM64" on Windows.
+# - ctranslate2-windows-arm64.patch: CTranslate2's CMake looks for "arm64" or "aarch64", but CMake
+#   calls this processor "ARM64" on Windows. Without OpenMP, CTranslate2 and Ruy keep a thread pool in
+#   a thread_local object per calling thread; on Windows such an object is destroyed under the loader
+#   lock when its thread ends, and joining the pool's threads there deadlocks (they need the lock to
+#   exit): freeing a model hung for good. The worker threads now free their pools before they end.
 # - The Visual C++ runtime (msvcp140.dll) goes into the wheel: a fresh Windows may lack it, and, unlike
 #   on x64, onnxruntime's ARM64 wheel brings no copy. _DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR keeps the
 #   code working with an older msvcp140.dll that another program may have loaded first.
@@ -35,12 +39,6 @@ function Get-Pin([string]$File, [string]$Pattern) {
     $Match = Select-String -Path (Join-Path $Repo $File) -Pattern $Pattern | Select-Object -First 1
     if (-not $Match) { throw "$Pattern not found in $File" }
     return $Match.Matches[0].Groups[1].Value
-}
-function Edit-File([string]$Path, [string]$Old, [string]$New) {
-    $Text = [IO.File]::ReadAllText($Path)
-    if ($Text.Contains($New)) { return }  # already done (a second run)
-    if (-not $Text.Contains($Old)) { throw "${Path}: '$Old' not found" }
-    [IO.File]::WriteAllText($Path, $Text.Replace($Old, $New))
 }
 
 $Version = Get-Pin "requirements.txt" '^ctranslate2==([0-9.]+)'
@@ -71,7 +69,7 @@ Invoke-Checked { clang-cl --version }
 
 Write-Host "== CTranslate2 $Version ($Commit), Ruy, cpuinfo $CpuinfoCommit"
 if (-not (Test-Path "$Src\.git")) {
-    Invoke-Checked { git -c advice.detachedHead=false clone --quiet --depth 1 --branch "v$Version" https://github.com/OpenNMT/CTranslate2.git $Src }
+    Invoke-Checked { git -c advice.detachedHead=false -c core.autocrlf=false clone --quiet --depth 1 --branch "v$Version" https://github.com/OpenNMT/CTranslate2.git $Src }
 }
 if ((git -C $Src rev-parse HEAD) -ne $Commit) { throw "tag v$Version is not commit $Commit" }
 Invoke-Checked { git -C $Src submodule update --init --depth 1 third_party/ruy third_party/spdlog }
@@ -81,8 +79,10 @@ if (-not (Test-Path "$Cpuinfo\.git")) {
     Invoke-Checked { git -C $Cpuinfo fetch --quiet --depth 1 https://github.com/pytorch/cpuinfo.git $CpuinfoCommit }
     Invoke-Checked { git -C $Cpuinfo -c advice.detachedHead=false checkout --quiet FETCH_HEAD }
 }
-Edit-File "$Src\CMakeLists.txt" 'MATCHES "(arm64)|(aarch64)"' 'MATCHES "(arm64)|(aarch64)|(ARM64)"'
-Edit-File "$Src\CMakeLists.txt" '/W4 /d2FH4-' '/W1'  # (an x64 MSVC flag; and /W4 floods the log under clang-cl)
+# (LF line endings, whatever git did to the patch on checkout; skipped when a second run finds it applied)
+[IO.File]::WriteAllText("$Work\ct2.patch", [IO.File]::ReadAllText("$PSScriptRoot\ctranslate2-windows-arm64.patch").Replace("`r`n", "`n"))
+git -C $Src apply --reverse --check "$Work\ct2.patch" 2>$null
+if ($LASTEXITCODE -ne 0) { Invoke-Checked { git -C $Src apply "$Work\ct2.patch" } }
 
 Write-Host "== The library (clang-cl)"
 $env:CFLAGS = "/D_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR"
@@ -118,8 +118,7 @@ $Licenses = foreach ($Part in @(@("CTranslate2", "LICENSE"), @("Ruy", "third_par
     "==== $($Part[0]) ====`r`n`r`n" + [IO.File]::ReadAllText("$Src\$($Part[1])")
 }
 $Licenses += "==== msvcp140*.dll ====`r`n`r`nMicrosoft Visual C++ runtime, redistributed under the Visual Studio license terms.`r`n"
-[IO.File]::WriteAllText("$Package\LICENSES.txt", ($Licenses -join "`r`n"))
-Edit-File "$Src\python\setup.py" 'package_data["ctranslate2"] = ["*.dll"]' 'package_data["ctranslate2"] = ["*.dll", "LICENSES.txt"]'
+[IO.File]::WriteAllText("$Package\LICENSES.txt", ($Licenses -join "`r`n"))  # (the patch adds it to setup.py)
 
 Write-Host "== uv $UvVersion and Python $Python"
 $PythonRequest = "cpython-$Python-windows-aarch64-none"  # (uv would take the x64 one: emulated)
@@ -145,12 +144,33 @@ $env:CL = "/D_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR"
 Invoke-Checked { & $Uv build --wheel --python $PythonRequest --out-dir $Out "$Src\python" }
 Remove-Item Env:CL
 
-Write-Host "== Check"
+Write-Host "== Check: Whisper tiny transcribes in int8 and float32, and is freed again (that hung before)"
 $Wheel = Get-ChildItem "$Out\ctranslate2-$Version-*-win_arm64.whl" | Select-Object -First 1
 if (-not $Wheel) { throw "no win_arm64 wheel in $Out" }
 Invoke-Checked { & $Uv venv --quiet --python $PythonRequest "$Work\venv" }
-Invoke-Checked { & $Uv pip install --quiet --python "$Work\venv\Scripts\python.exe" $Wheel.FullName }
-$Check = "import ctranslate2; t = ctranslate2.get_supported_compute_types('cpu'); " +
-         "print(ctranslate2.__version__, sorted(t)); assert 'int8' in t and 'float32' in t"
-Invoke-Checked { & "$Work\venv\Scripts\python.exe" -c $Check }
+Invoke-Checked { & $Uv pip install --quiet --only-binary :all: --python "$Work\venv\Scripts\python.exe" $Wheel.FullName faster-whisper }
+Set-Content -Encoding ASCII -Path "$Work\check.py" -Value @'
+import time
+import ctranslate2
+import numpy as np
+from faster_whisper import WhisperModel
+from huggingface_hub import snapshot_download
+
+tiny = snapshot_download("Systran/faster-whisper-tiny")  # (as dictation does: faster-whisper's own may fail)
+types = ctranslate2.get_supported_compute_types("cpu")
+print("ctranslate2", ctranslate2.__version__, sorted(types), flush=True)
+assert "int8" in types and "float32" in types
+noise = np.random.default_rng(0).standard_normal(5 * 16000).astype(np.float32) * 0.01
+for compute_type in ("int8", "float32"):
+    started = time.monotonic()
+    model = WhisperModel(tiny, device="cpu", compute_type=compute_type, cpu_threads=4)
+    list(model.transcribe(noise, language="en", beam_size=2, max_new_tokens=16)[0])
+    del model  # (joins CTranslate2's worker thread)
+    print(f"{compute_type}: loaded, transcribed and freed in {time.monotonic() - started:.1f} s", flush=True)
+'@
+$env:HF_HOME = "$Work\hf"
+$Proc = Start-Process -PassThru -NoNewWindow -FilePath "$Work\venv\Scripts\python.exe" -ArgumentList "$Work\check.py"
+$null = $Proc.Handle  # (or PowerShell may not report its exit code)
+if (-not $Proc.WaitForExit(600000)) { $Proc.Kill(); throw "the check hung for 10 minutes" }
+if ($Proc.ExitCode -ne 0) { throw "the check failed (exit code $($Proc.ExitCode))" }
 Write-Host ("{0}  {1}" -f (Get-FileHash -Algorithm SHA256 $Wheel.FullName).Hash.ToLower(), $Wheel.Name)

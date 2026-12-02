@@ -376,8 +376,8 @@ SK: dict[str, str] = {
     "    CTranslate2 {0} for ROCm (downloads about 140 MB)": "    CTranslate2 {0} pre ROCm (stiahne asi 140 MB)",
     "    ROCm {0} runtime with GPU code for {1} (downloads about 1 GB the first time)":
         "    ROCm {0} s kódom pre {1} (prvýkrát stiahne asi 1 GB)",
-    "    CTranslate2 {0} for ARM64 processors (downloads about 6 MB)":
-        "    CTranslate2 {0} pre procesory ARM64 (stiahne asi 6 MB)",
+    "    CTranslate2 {0} for ARM64 processors (downloads about 2 MB)":
+        "    CTranslate2 {0} pre procesory ARM64 (stiahne asi 2 MB)",
     "Start menu shortcuts": "Odkazy v ponuke Štart",
     "Start at login: a shortcut in the Startup folder": "Spúšťanie po prihlásení: odkaz v priečinku Po spustení",
     "Starting dictation": "Spúšťa sa diktovanie",
