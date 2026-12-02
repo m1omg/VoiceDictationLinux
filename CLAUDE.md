@@ -265,10 +265,12 @@ Windows on ARM64 (see "Windows" below).
       per sentence).
     - GitHub's `windows-11-arm` image runs Windows 11 (the x64 one Windows Server), and its shell
       holds the focus: a "Microsoft account" window (`WWAHost.exe`, open before any test), then
-      Search, then the Start menu. Test windows can't take the focus from them, so the window tests
-      (`windows_paste.py`, `e2e_desktop.py`) saw no text. `.github/close-sign-in-prompts.ps1`, started
-      before them, ends those whenever they have the focus and logs every focus change. (The e2e
-      test's `info the test window has the focus` line is an optional check that *failed*.)
+      Search, then the Start menu; the runner's console windows (`wsl.exe`) also come to the front
+      now and then. Test windows can't take the focus back, so the window tests (`windows_paste.py`,
+      `e2e_desktop.py`) saw no text. `.github/close-sign-in-prompts.ps1`, started before them, lets
+      only Python windows have the focus: it ends those three of the shell (they restart in the
+      background), minimizes any other window that takes the focus, and logs every focus change.
+      (The e2e test's `info the test window has the focus` line is an optional check that *failed*.)
 - **macOS** (`macos.py`, pyobjc):
   - Permissions belong to `Dictate.app`, a stay-open AppleScript applet (`osacompile -s`) that
     starts Python and quits when it ends; macOS asks in its name. Its Info.plist gets the bundle id,

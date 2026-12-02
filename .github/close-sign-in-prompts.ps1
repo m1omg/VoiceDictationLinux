@@ -1,14 +1,17 @@
 # For the window tests on GitHub's Windows 11 ARM64 machine (windows-11-arm), started hidden before
-# them. On that image the shell holds the focus: a "Microsoft account" window (WWAHost.exe, open
-# before any test ran), and when that is gone, Search, then the Start menu. A test window can't take
-# the focus from them, so the dictated text went nowhere. (GitHub's x64 machine runs Windows
-# Server: no such windows.) This ends them whenever they have the focus (they restart in the
-# background) and every WWAHost.exe, and logs to $env:RUNNER_TEMP\sign-in-prompts.log every change
-# of the focused window and every WWAHost.exe with what started it.
+# them: only the tests' own (Python) windows may have the focus. On that image the shell holds it: a
+# "Microsoft account" window (WWAHost.exe, open before any test ran), and when that is gone, Search,
+# then the Start menu; and the runner's console windows (wsl.exe) come to the front now and then. A
+# test window can't take the focus back, so the dictated text went elsewhere. (GitHub's x64 machine
+# runs Windows Server: no such windows.) This ends those three of the shell (they restart in the
+# background) and every WWAHost.exe, minimizes any other window that takes the focus (Windows then
+# gives it back to the window before), and logs every change of the focused window and every
+# WWAHost.exe with what started it to $env:RUNNER_TEMP\sign-in-prompts.log.
 Add-Type -Namespace Ci -Name User32 -MemberDefinition @'
 [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
 [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
 [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, System.Text.StringBuilder text, int count);
+[DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int command);
 '@
 $Log = Join-Path $env:RUNNER_TEMP "sign-in-prompts.log"
 function Write-Log([string]$Text) { Add-Content -Path $Log -Value ("{0} {1}" -f (Get-Date -Format "HH:mm:ss.fff"), $Text) }
@@ -38,6 +41,9 @@ while ($true) {
     if ($Name -in @("WWAHost", "SearchHost", "StartMenuExperienceHost")) {
         Stop-Process -Id $Owner -Force -ErrorAction SilentlyContinue
         Write-Log "ended $Name $Owner, which had the focus"
+    } elseif ($Owner -ne 0 -and $Name -notin @("python", "pythonw", "explorer")) {
+        [void][Ci.User32]::ShowWindow($Window, 6)  # SW_MINIMIZE
+        Write-Log "minimized the window of $Name $Owner, which had the focus"
     }
     Start-Sleep -Milliseconds 200
 }
