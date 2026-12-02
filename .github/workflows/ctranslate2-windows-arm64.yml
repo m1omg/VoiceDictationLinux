@@ -86,6 +86,9 @@ jobs:
           foreach ($Name in "SubscribedContent-310093Enabled", "SubscribedContent-338389Enabled", "SoftLandingEnabled") {
             Set-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager" -Name $Name -Value 0 -Type DWord
           }
+          foreach ($Name in "Start_AccountNotifications", "Start_IrisRecommendations") {
+            Set-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" -Name $Name -Value 0 -Type DWord
+          }
 
       - name: Install with this wheel (as install.cmd runs it)
         timeout-minutes: 25
@@ -144,15 +147,9 @@ jobs:
           Start-Process -WindowStyle Hidden -FilePath powershell -ArgumentList @("-NoProfile", "-ExecutionPolicy", "Bypass",
                         "-File", "$env:GITHUB_WORKSPACE\.github\close-sign-in-prompts.ps1")
 
-      - name: Which copy brings those windows (diagnosis), a plain one or dictation's
+      - name: The window tests start with nothing of the shell's in front
         run: |
           Start-Sleep -Seconds 3
-          "{0} a plain copy (Set-Clipboard)" -f (Get-Date -Format "HH:mm:ss.fff")
-          Set-Clipboard -Value "a plain copy"
-          Start-Sleep -Seconds 8
-          "{0} dictation's copy (kept out of clipboard history and the cloud)" -f (Get-Date -Format "HH:mm:ss.fff")
-          & "$env:LOCALAPPDATA\dictate\venv\Scripts\python.exe" -c "import sys, time; sys.path.insert(0, '.'); import windows as w; c = w.Clipboard(); c.start(); print(c.publish('dictated text')); time.sleep(2)"
-          Start-Sleep -Seconds 8
           Get-Content -ErrorAction SilentlyContinue "$env:RUNNER_TEMP\sign-in-prompts.log"
 
       - name: Clipboard and Shift+Insert

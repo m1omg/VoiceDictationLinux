@@ -1,8 +1,9 @@
 # For the window tests on GitHub's Windows 11 ARM64 machine (windows-11-arm), started hidden before
-# them. That image opens a "Microsoft account" window (WWAHost.exe) and the taskbar's Search
-# (SearchHost.exe) during them, which take the focus, so the test windows lose the dictated text.
-# (GitHub's x64 machine runs Windows Server: no such windows.) This ends them whenever they have
-# the focus or WWAHost.exe starts, and logs to $env:RUNNER_TEMP\sign-in-prompts.log every change
+# them. On that image the shell holds the focus: a "Microsoft account" window (WWAHost.exe, open
+# before any test ran), and when that is gone, Search, then the Start menu. A test window can't take
+# the focus from them, so the dictated text went nowhere. (GitHub's x64 machine runs Windows
+# Server: no such windows.) This ends them whenever they have the focus (they restart in the
+# background) and every WWAHost.exe, and logs to $env:RUNNER_TEMP\sign-in-prompts.log every change
 # of the focused window and every WWAHost.exe with what started it.
 Add-Type -Namespace Ci -Name User32 -MemberDefinition @'
 [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
@@ -34,7 +35,7 @@ while ($true) {
         Write-Log "focus: $Now"
         $Last = $Now
     }
-    if ($Name -in @("WWAHost", "SearchHost")) {
+    if ($Name -in @("WWAHost", "SearchHost", "StartMenuExperienceHost")) {
         Stop-Process -Id $Owner -Force -ErrorAction SilentlyContinue
         Write-Log "ended $Name $Owner, which had the focus"
     }
