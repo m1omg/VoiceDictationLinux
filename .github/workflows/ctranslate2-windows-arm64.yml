@@ -64,7 +64,7 @@ jobs:
       DICTATE_MODEL: tiny
       DICTATE_LARGE_UI: "off"
       DICTATE_KEY: KP_Delete
-      MODELS: ${{ inputs.models || 'tiny base small large-v3-turbo' }}
+      MODELS: ${{ inputs.models || 'tiny' }}
     defaults:
       run:
         shell: powershell
@@ -128,10 +128,24 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit 1 }
           }
 
+      - name: Clipboard and Shift+Insert
+        timeout-minutes: 5
+        run: |
+          & "$env:LOCALAPPDATA\dictate\venv\Scripts\python.exe" -X utf8 tests\windows_paste.py
+
       - name: Whole dictations (stand-in microphone)
+        if: success() || failure()
         timeout-minutes: 10
         run: |
           & "$env:LOCALAPPDATA\dictate\venv\Scripts\python.exe" -X utf8 tests\e2e_desktop.py
+
+      - name: Screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screenshots-windows-arm64
+          path: tests/screenshots/
+          if-no-files-found: ignore
 
   publish:
     name: Publish as a release

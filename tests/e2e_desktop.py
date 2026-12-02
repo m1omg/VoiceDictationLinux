@@ -183,6 +183,18 @@ def has_focus():
     return bool(NSApplication.sharedApplication().isActive())
 
 
+def focused_window():
+    """Which window has the focus (Windows): its title and process, to tell who took it."""
+    if not WINDOWS:
+        return ""
+    hwnd = ctypes.c_void_p(w.user32().GetForegroundWindow())
+    title, pid = ctypes.create_unicode_buffer(200), ctypes.c_ulong()
+    ctypes.windll.user32.GetWindowTextW(hwnd, title, 200)
+    ctypes.windll.user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    who = "this test" if pid.value == os.getpid() else "dictation" if daemon and pid.value == daemon.pid else "another process"
+    return f"{title.value!r}, {who} (pid {pid.value})"
+
+
 # --- the dictation key, pressed as another program would ---
 if WINDOWS:
     import windows as w
@@ -265,6 +277,7 @@ try:
         pump(min(seconds, 4))
         panel["image"] = screenshot("e2e_desktop_listening.png")
         panel["focus"] = has_focus()
+        panel["window"] = focused_window()
     take_focus()
     check("the test window has the focus", has_focus(), required=False)
     text, _ = dictate(item, while_held=look_at_panel)
@@ -273,6 +286,8 @@ try:
     print(f"     typed: {text!r}")
     check("the big panel shows while dictating", yellow_pixels(panel["image"]) > 300, required=not MACOS)
     check("and the text field keeps the focus meanwhile", panel["focus"])
+    if not panel["focus"]:
+        print(f"     the focus was on {panel['window']}")
     screenshot("e2e_desktop_typed.png")
 
     # 2. Live typing on (saved as the settings window saves it): words appear while the key is held.

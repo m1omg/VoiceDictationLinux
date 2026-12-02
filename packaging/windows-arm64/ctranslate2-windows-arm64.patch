@@ -72,10 +72,10 @@ index 02e818f..99d239a 100644
    }
  }
 diff --git a/src/cpu/parallel.cc b/src/cpu/parallel.cc
-index 784fe1c..5cc7131 100644
+index 784fe1c..14c3cc4 100644
 --- a/src/cpu/parallel.cc
 +++ b/src/cpu/parallel.cc
-@@ -15,9 +15,20 @@ namespace ctranslate2 {
+@@ -15,9 +15,25 @@ namespace ctranslate2 {
        return num_threads;
      }
  
@@ -84,11 +84,16 @@ index 784fe1c..5cc7131 100644
 +    // Worker threads release it before they end (release_thread_resources); others leave it be.
 +    static thread_local BS::light_thread_pool* thread_pool = nullptr;
 +
++    void release_thread_resources();  // backend.cc
++
      BS::light_thread_pool& get_thread_pool() {
 -      static thread_local BS::thread_pool thread_pool(num_threads);
 -      return thread_pool;
-+      if (!thread_pool)
++      if (!thread_pool) {
 +        thread_pool = new BS::light_thread_pool(num_threads);
++        // (Its threads free what they made, such as a Ruy context, before the pool ends them.)
++        thread_pool->set_cleanup_func([] { release_thread_resources(); });
++      }
 +      return *thread_pool;
 +    }
 +
