@@ -253,8 +253,22 @@ Windows on ARM64 (see "Windows" below).
       `__aarch64__` (MSVC's cl defines neither, and Ruy then runs its plain C++); Ruy for int8 and
       float32 matrix products; no OpenMP (CTranslate2's own thread pool, as in its macOS ARM64
       wheels); a newer cpuinfo, as Ruy's own predates Windows on ARM64 and can't see the
-      dot-product instructions; CTranslate2's CMake taught that Windows calls the processor
-      "ARM64"; `msvcp140.dll` in the wheel, as onnxruntime's ARM64 wheel has none to copy.
+      dot-product instructions; `msvcp140.dll` in the wheel, as onnxruntime's ARM64 wheel has none
+      to copy. `ctranslate2-windows-arm64.patch`: CMake's name for the processor ("ARM64"), and the
+      thread pools. Without OpenMP, CTranslate2 and Ruy kept them in `thread_local` objects; Windows
+      destroys those under the loader lock when a thread ends, and joining the pools' threads there
+      deadlocks: freeing a model (Python's exit, a model switch) hung for good, and with it the
+      installer's model check. The worker threads now free their pools before they end; the build
+      checks Whisper tiny loaded, run and freed in int8 and float32 within 10 minutes.
+    - Measured on GitHub's 4-vCPU ARM64 machine: README → Accuracy and speed (word error rates as on
+      x64; tiny to small as fast as or faster than GitHub's x64 Windows machine; large-v3-turbo 8.5 s
+      per sentence).
+    - GitHub's `windows-11-arm` image runs Windows 11 (the x64 one Windows Server), and its shell
+      holds the focus: a "Microsoft account" window (`WWAHost.exe`, open before any test), then
+      Search, then the Start menu. Test windows can't take the focus from them, so the window tests
+      (`windows_paste.py`, `e2e_desktop.py`) saw no text. `.github/close-sign-in-prompts.ps1`, started
+      before them, ends those whenever they have the focus and logs every focus change. (The e2e
+      test's `info the test window has the focus` line is an optional check that *failed*.)
 - **macOS** (`macos.py`, pyobjc):
   - Permissions belong to `Dictate.app`, a stay-open AppleScript applet (`osacompile -s`) that
     starts Python and quits when it ends; macOS asks in its name. Its Info.plist gets the bundle id,

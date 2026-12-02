@@ -25,7 +25,7 @@ on:
         default: tiny
   push:  # (until this file is on the default branch, the only way to start it on a branch)
     branches: [ccr-aaba5440-27nvue]
-    paths: [.github/workflows/ctranslate2-windows-arm64.yml, packaging/windows-arm64/**]
+    paths: [.github/workflows/ctranslate2-windows-arm64.yml, .github/close-sign-in-prompts.ps1, packaging/windows-arm64/**]
 
 permissions:
   contents: read
@@ -76,7 +76,7 @@ jobs:
           name: ctranslate2-win-arm64
           path: wheel
 
-      - name: No sign-in prompts (GitHub's Windows 11 machine shows a "Microsoft account" window that takes the focus)
+      - name: Fewer sign-in prompts (this machine's Windows 11 shows them, and they take the focus)
         run: |
           foreach ($Key in "HKCU:\Software\Microsoft\Windows\CurrentVersion\UserProfileEngagement",
                            "HKCU:\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager") {
@@ -142,15 +142,11 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit 1 }
           }
 
-      - name: Close "Microsoft account" windows while the window tests run (they would take the focus)
+      - name: The shell's windows out of the way while the window tests run (they hold the focus)
         run: |
           Start-Process -WindowStyle Hidden -FilePath powershell -ArgumentList @("-NoProfile", "-ExecutionPolicy", "Bypass",
                         "-File", "$env:GITHUB_WORKSPACE\.github\close-sign-in-prompts.ps1")
-
-      - name: The window tests start with nothing of the shell's in front
-        run: |
           Start-Sleep -Seconds 3
-          Get-Content -ErrorAction SilentlyContinue "$env:RUNNER_TEMP\sign-in-prompts.log"
 
       - name: Clipboard and Shift+Insert
         timeout-minutes: 5
@@ -163,7 +159,7 @@ jobs:
         run: |
           & "$env:LOCALAPPDATA\dictate\venv\Scripts\python.exe" -X utf8 tests\e2e_desktop.py
 
-      - name: Sign-in windows closed meanwhile
+      - name: The shell's windows ended meanwhile, and the focus
         if: always()
         run: Get-Content -ErrorAction SilentlyContinue "$env:RUNNER_TEMP\sign-in-prompts.log"
 
@@ -198,6 +194,7 @@ jobs:
           wheel=$(ls wheel/*.whl)
           name=$(basename "$wheel")
           version=$(echo "$name" | cut -d- -f2)
+          python=$(echo "$name" | cut -d- -f3 | sed 's/^cp3/3./')
           tag=${RELEASE:-ctranslate2-$version-win-arm64}
           sum=$(sha256sum "$wheel" | cut -d' ' -f1)
           {
@@ -205,8 +202,9 @@ jobs:
             echo "for Windows on ARM64 (Snapdragon and other ARM PCs), which CTranslate2 doesn't publish."
             echo "install.ps1 downloads it on ARM64 Windows."
             echo
-            echo "Built with clang-cl and Ruy by \`packaging/windows-arm64/build-ctranslate2.ps1\` and"
-            echo "tested with dictation in $RUN."
+            echo "Built for Python $python with clang-cl and Ruy by \`packaging/windows-arm64/build-ctranslate2.ps1\`"
+            echo "(and \`ctranslate2-windows-arm64.patch\`: CMake's name for the processor; thread pools freed before"
+            echo "a worker thread ends, as Windows deadlocked there), and tested with dictation in $RUN."
             echo
             echo "SHA-256: \`$sum\`  $name"
             echo
