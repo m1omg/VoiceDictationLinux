@@ -101,6 +101,10 @@ bash install.sh
 3. Answer the questions in the window that opens.
 - Everything goes into `%LOCALAPPDATA%\dictate`: a private Python, the packages, the models,
   settings (`config.toml`) and the log. Nothing is installed system-wide.
+- On an ARM64 PC (Snapdragon X and others) everything runs natively, not emulated. CTranslate2,
+  the engine underneath, publishes no build for it, so the installer downloads one built by this
+  repository ([its release](https://github.com/m1omg/VoiceDictationLinux/releases/tag/ctranslate2-4.8.2-win-arm64),
+  checked against a pinned SHA-256; how it is built: `packaging/windows-arm64`).
 - It adds **Dictate** and **Dictate Settings** to the Start menu and a shortcut to the Startup
   folder, so dictation starts at every login (the menu's *Start at login* switches that off).
 - The microphone icon appears in the taskbar's notification area. Windows may tuck it under the
