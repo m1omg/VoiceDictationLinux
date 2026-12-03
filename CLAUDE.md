@@ -663,6 +663,9 @@ Windows on ARM64 (see "Windows" below).
     writes `~/.cache/powershell` and `~/.local/share/powershell`.
   - The settings page's script can be tested in headless Chrome (`--headless=new --dump-dom
     --virtual-time-budget=…`) with `HOME` and `--user-data-dir` in a scratch folder.
+  - GitHub's Apple-silicon Mac (`macos-latest`) has a 1024x768 screen (the Intel one 1920x1080): a check
+    of how much fits in a window measures in pixels, as `bigui_window.py`'s Page Down does (with 2x
+    text it moves three buttons there, five on 1920x1080; "more than three" failed there).
   - GitHub's runners have no microphone and no GPU. A workflow can be started by hand only from
     the default branch: to test another branch before it is merged, add a temporary `push`
     trigger for it (and `[skip ci]` in a commit message pushes without a run).

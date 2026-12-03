@@ -11,6 +11,8 @@ on:
         description: Speech models to measure on the CPU (space-separated, e.g. "tiny base small")
         type: string
         default: tiny
+  push:  # (temporary: this branch's last run before it is merged)
+    branches: [ccr-aaba5440-27nvue]
 
 permissions:
   contents: read
