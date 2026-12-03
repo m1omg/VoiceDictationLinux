@@ -64,6 +64,10 @@ try:
     opened = time.perf_counter() - started
     s.canvas.focus_force()
     s.root.update()
+    deadline = time.monotonic() + 5  # (macOS shows the window a moment after it is asked to)
+    while not (s.canvas.winfo_viewable() and s.canvas.winfo_height() > 1) and time.monotonic() < deadline:
+        s.root.update()
+        time.sleep(0.02)
     ids = [b.row_id for b in s.buttons]
 
     def key(name, shift=False):
@@ -90,7 +94,12 @@ try:
     check("Tab at the bottom goes round to the first", key("Tab"), ids[0])
     check("End goes to the last", key("End"), ids[-1])
     check("Home goes to the first", key("Home"), ids[0])
-    check("Page Down moves on by several", ids.index(key("Next")) > 3, True)
+    # Page Down goes about a window's height down: in buttons that depends on the screen (with this text
+    # size three on an 800x600 one, five on a 1920x1080 one), so it is measured in pixels.
+    view, top = s.canvas.winfo_height(), s.focused.top
+    key("Next")
+    moved = s.focused.top - top
+    check(f"Page Down moves on by about a window's height ({moved} of {view} px)", view / 2 <= moved <= view * 1.1, True)
     key("Home")
     key("Down")  # English -> Slovenčina
     key("space")

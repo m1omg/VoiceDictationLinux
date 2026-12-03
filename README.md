@@ -58,7 +58,8 @@ the processor, about 4 GB with large-v3-turbo on an NVIDIA GPU, about 6.5 GB on 
   needs the *AppIndicator and KStatusNotifierItem Support* extension.
 
 **Windows**
-- Windows 10 or 11, 64-bit, with an Intel or AMD processor.
+- Windows 10 or 11, 64-bit, with an Intel or AMD processor; or Windows 11 on an ARM64 PC
+  (Snapdragon X and others), where the model runs on the processor.
 - **Graphics card (optional):** an NVIDIA GPU with a current driver, or an AMD Radeon RX 6800 / 6900,
   RX 7000 or RX 9000 series card, or a Radeon 880M / 890M / 8060S. Other graphics (Intel, other
   AMD cards) can't run the model: it runs on the processor instead.
@@ -100,6 +101,10 @@ bash install.sh
 3. Answer the questions in the window that opens.
 - Everything goes into `%LOCALAPPDATA%\dictate`: a private Python, the packages, the models,
   settings (`config.toml`) and the log. Nothing is installed system-wide.
+- On an ARM64 PC (Snapdragon X and others) everything runs natively, not emulated. CTranslate2,
+  the engine underneath, publishes no build for it, so the installer downloads one built by this
+  repository ([its release](https://github.com/m1omg/VoiceDictationLinux/releases/tag/ctranslate2-4.8.2-win-arm64),
+  checked against a pinned SHA-256; how it is built: `packaging/windows-arm64`).
 - It adds **Dictate** and **Dictate Settings** to the Start menu and a shortcut to the Startup
   folder, so dictation starts at every login (the menu's *Start at login* switches that off).
 - The microphone icon appears in the taskbar's notification area. Windows may tuck it under the
@@ -394,6 +399,7 @@ key ──► recorder ──► Whisper ──► text ──► clipboard ─�
 | Cinnamon (LMDE, Mint), XFCE, MATE, X11 | **tested** (Cinnamon 6.6, LMDE 7, RX 6700 XT) |
 | Sway, Hyprland, other wlroots | not supported yet |
 | Windows 10 / 11 | automated tests pass on GitHub's Windows Server 2025 machines; not yet tried by a person; NVIDIA and AMD graphics not yet tested |
+| Windows 11 on ARM64 (Snapdragon X, …) | automated tests pass on GitHub's Windows 11 ARM64 machines; not yet tried by a person |
 | macOS 11+ | automated tests pass on GitHub's macOS 15 machines (Intel and Apple silicon); not yet tried by a person |
 
 The automated tests (`.github/workflows/platforms.yml`, started by hand in the Actions tab) install
@@ -458,11 +464,11 @@ round int8 arithmetic slightly differently):
 
 | Model | English | Slovak |
 |---|---|---|
-| tiny | 8.8 % | 78–79 % |
-| base | 5.5–6.2 % | 70–73 % |
+| tiny | 8.8 % | 77.5–79 % |
+| base | 5.5–6.2 % | 70–75 % |
 | small | 3.2–4.5 % | 32–36 % |
 | medium | 3.2 % | 15 % |
-| large-v3-turbo | 3.9 % | 7.0 % |
+| large-v3-turbo | 3.9 % | 6.8–7.0 % |
 
 Seconds per ~9 s English sentence (a Slovak one takes up to 40 % longer):
 
@@ -473,9 +479,11 @@ Seconds per ~9 s English sentence (a Slovak one takes up to 40 % longer):
 | GitHub's Windows machine (4 vCPU) | 0.48 | 0.95 | 3.16 | | |
 | GitHub's Mac, Intel (4 cores) | 0.79 | 1.02 | 3.57 | | |
 | GitHub's Mac, Apple M1 (3 cores) | 0.34 | 0.65 | 1.86 | | |
+| GitHub's Windows ARM64 machine (4 vCPU) | 0.47 | 0.82 | 2.44 | | 8.53 |
 
 A 2-core laptop such as a 2017 MacBook Air hasn't been measured yet; expect it to be slower than
-these. `tests/bench_asr.py MODEL --cpu` measures any machine.
+these. Nor has a Snapdragon X laptop (8–12 cores; GitHub's ARM64 machine has 4).
+`tests/bench_asr.py MODEL --cpu` measures any machine.
 
 Reproduce with the scripts in `tests/`. They need no microphone, windows or user:
 ```bash
@@ -555,9 +563,9 @@ python3 tests/fetch_fleurs.py                                  # ~27 MB of test 
     If it's listed and switched on but still deaf, remove it with − and run `bash install.sh` again.
   - Also check the log.
 - **Windows: the icon is missing.** It's under the **^** arrow next to the clock.
-- **Windows: "CTranslate2 can't load".** Install the
-  [Microsoft Visual C++ Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe), then run
-  `install.cmd` again.
+- **Windows: "CTranslate2 can't load".** Install the Microsoft Visual C++ Redistributable
+  ([Intel/AMD](https://aka.ms/vs/17/release/vc_redist.x64.exe),
+  [ARM64](https://aka.ms/vs/17/release/vc_redist.arm64.exe)), then run `install.cmd` again.
 - **Stuck on "Transcribing…".** If a model pass hangs, dictation restarts itself after about
   30 s (a notification says so) and writes every thread's stack to its log. That dictation is
   lost. Keep the log lines starting at `a model pass has run for`; they show where it hung.
@@ -616,5 +624,6 @@ verify it, with as little of your time and typing as possible.
 [whisper-streaming](https://github.com/ufal/whisper_streaming), [jeepney](https://gitlab.com/takluyver/jeepney),
 [python-xlib](https://github.com/python-xlib/python-xlib), [pystray](https://github.com/moses-palmer/pystray),
 [python-sounddevice](https://github.com/spatialaudio/python-sounddevice) (PortAudio), [PyObjC](https://github.com/ronaldoussoren/pyobjc),
-[Pillow](https://github.com/python-pillow/Pillow), [psutil](https://github.com/giampaolo/psutil), [uv](https://github.com/astral-sh/uv).
+[Pillow](https://github.com/python-pillow/Pillow), [psutil](https://github.com/giampaolo/psutil), [uv](https://github.com/astral-sh/uv);
+in the Windows ARM64 build of CTranslate2, [Ruy](https://github.com/google/ruy) and [cpuinfo](https://github.com/pytorch/cpuinfo).
 Benchmarks use Google's FLEURS dataset (CC BY 4.0).

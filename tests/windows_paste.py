@@ -43,9 +43,10 @@ def reader():
     u.CloseClipboard()
 
 
-threading.Thread(target=reader).start()
+reading = threading.Thread(target=reader)
+reading.start()
 checks.append(("a reader's request is noticed", clipboard.wait_served(base, 3)))
-time.sleep(0.2)
+reading.join(3)  # (not a fixed wait: on a busy machine the reader finished later than 0.2 s)
 checks.append(("the reader gets the text, accents intact", got.get("text") == TEXT))
 
 # Shift+Insert into a focused text field.

@@ -3725,7 +3725,7 @@ def run_check(cfg) -> int:
         ok = ok and (bool(good) or not required)
         print(f"{'ok  ' if good else 'FAIL' if required else 'info'} {name}: {detail}", flush=True)
 
-    report("python", True, f"{sys.version.split()[0]} ({sys.executable})")
+    report("python", True, f"{sys.version.split()[0]}, {sysconfig.get_platform()} ({sys.executable})")
     report("config", True, f"{CONFIG_PATH} ({'found' if CONFIG_PATH.exists() else 'defaults'})")
     ui = UiState(cfg)
     report("menu choices", True, f"language={ui.language}, live typing={ui.live}, sounds={ui.sounds}")

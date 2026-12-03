@@ -1,6 +1,6 @@
-# Installs dictation on GitHub's Windows, macOS and Linux machines and tests it there: the installer
-# (non-interactive, tiny model), --check, the unit tests, accuracy and speed on FLEURS sentences, and
-# whole dictations with a stand-in microphone typing into a text field.
+# Installs dictation on GitHub's Windows (Intel/AMD and ARM64), macOS and Linux machines and tests it
+# there: the installer (non-interactive, tiny model), --check, the unit tests, accuracy and speed on
+# FLEURS sentences, and whole dictations with a stand-in microphone typing into a text field.
 # Started by hand: Actions > "Windows, macOS and Linux" > Run workflow.
 name: Windows, macOS and Linux
 
@@ -29,8 +29,12 @@ env:
 
 jobs:
   windows:
-    name: Windows
-    runs-on: windows-latest
+    name: Windows (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-11-arm]  # Intel/AMD, ARM64 (CTranslate2 from this repository's release)
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     env:
       DICTATE_KEY: KP_Delete
@@ -117,6 +121,13 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit 1 }
           }
 
+      - name: The shell's windows out of the way while the window tests run (on the ARM64 machine they hold the focus)
+        if: matrix.os == 'windows-11-arm'
+        run: |
+          Start-Process -WindowStyle Hidden -FilePath powershell -ArgumentList @("-NoProfile", "-ExecutionPolicy", "Bypass",
+                        "-File", "$env:GITHUB_WORKSPACE\.github\close-sign-in-prompts.ps1")
+          Start-Sleep -Seconds 10  # (ending them takes a few seconds: the tests start when the shell is quiet)
+
       - name: Clipboard and Shift+Insert
         timeout-minutes: 5
         run: |
@@ -132,11 +143,15 @@ jobs:
         run: |
           & "$env:LOCALAPPDATA\dictate\venv\Scripts\python.exe" -X utf8 tests\bigui_window.py
 
+      - name: The shell's windows ended meanwhile, and the focus
+        if: always() && matrix.os == 'windows-11-arm'
+        run: Get-Content -ErrorAction SilentlyContinue "$env:RUNNER_TEMP\sign-in-prompts.log"
+
       - name: Screenshots
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: screenshots-windows
+          name: screenshots-${{ matrix.os }}
           path: tests/screenshots/
           if-no-files-found: ignore
 

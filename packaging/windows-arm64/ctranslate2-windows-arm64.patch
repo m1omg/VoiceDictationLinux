@@ -1,0 +1,128 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 027d094..60d814a 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -84,7 +84,9 @@ endif()
+ string(REPLACE "." ";" CTRANSLATE2_VERSION_LIST ${CTRANSLATE2_VERSION})
+ list(GET CTRANSLATE2_VERSION_LIST 0 CTRANSLATE2_MAJOR_VERSION)
+ 
+-if(MSVC)
++if(MSVC AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
++  set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} /W1")
++elseif(MSVC)
+   set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} /W4 /d2FH4-")
+ else()
+   set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall -Wextra")
+@@ -272,7 +274,7 @@ macro(ct2_compile_kernels_for_isa isa flag)
+   list(APPEND SOURCES ${CMAKE_CURRENT_BINARY_DIR}/kernels_${isa}.cc)
+ endmacro()
+ 
+-if(CMAKE_SYSTEM_PROCESSOR MATCHES "(arm64)|(aarch64)"
++if(CMAKE_SYSTEM_PROCESSOR MATCHES "(arm64)|(aarch64)|(ARM64)"
+     OR (APPLE AND CMAKE_OSX_ARCHITECTURES STREQUAL "arm64"))
+   add_definitions(-DCT2_ARM64_BUILD)
+   set(CT2_BUILD_ARCH "arm64")
+diff --git a/python/setup.py b/python/setup.py
+index 8fb9277..185be17 100644
+--- a/python/setup.py
++++ b/python/setup.py
+@@ -50,7 +50,7 @@ if sys.platform == "darwin":
+     ldflags.append("-Wl,-rpath,/usr/local/lib")
+ elif sys.platform == "win32":
+     cflags = ["/std:c++17", "/d2FH4-"]
+-    package_data["ctranslate2"] = ["*.dll"]
++    package_data["ctranslate2"] = ["*.dll", "LICENSES.txt"]
+ elif sys.platform == "linux":
+     cflags.append("-fPIC")
+     ldflags.append("-Wl,-rpath,/usr/local/lib64:/usr/local/lib")
+diff --git a/src/cpu/backend.cc b/src/cpu/backend.cc
+index 02e818f..99d239a 100644
+--- a/src/cpu/backend.cc
++++ b/src/cpu/backend.cc
+@@ -106,10 +106,29 @@ namespace ctranslate2 {
+     }
+ 
+ #ifdef CT2_WITH_RUY
++    // A pointer, not a thread_local context: its thread pool is joined when it is destroyed (see
++    // get_thread_pool in parallel.cc).
++    static thread_local ruy::Context* ruy_context = nullptr;
++
+     ruy::Context *get_ruy_context() {
+-      static thread_local ruy::Context context;
+-      return &context;
++      if (!ruy_context)
++        ruy_context = new ruy::Context();
++      return ruy_context;
+     }
+ #endif
++
++#ifndef _OPENMP
++    void release_thread_pool();  // parallel.cc
++#endif
++
++    void release_thread_resources() {
++#ifdef CT2_WITH_RUY
++      delete ruy_context;
++      ruy_context = nullptr;
++#endif
++#ifndef _OPENMP
++      release_thread_pool();
++#endif
++    }
+   }
+ }
+diff --git a/src/cpu/parallel.cc b/src/cpu/parallel.cc
+index 784fe1c..14c3cc4 100644
+--- a/src/cpu/parallel.cc
++++ b/src/cpu/parallel.cc
+@@ -15,9 +15,25 @@ namespace ctranslate2 {
+       return num_threads;
+     }
+ 
++    // A pointer, not a thread_local pool: on Windows a thread's thread_local objects are destroyed
++    // under the loader lock, where joining the pool's threads deadlocks (they need that lock to exit).
++    // Worker threads release it before they end (release_thread_resources); others leave it be.
++    static thread_local BS::light_thread_pool* thread_pool = nullptr;
++
++    void release_thread_resources();  // backend.cc
++
+     BS::light_thread_pool& get_thread_pool() {
+-      static thread_local BS::thread_pool thread_pool(num_threads);
+-      return thread_pool;
++      if (!thread_pool) {
++        thread_pool = new BS::light_thread_pool(num_threads);
++        // (Its threads free what they made, such as a Ruy context, before the pool ends them.)
++        thread_pool->set_cleanup_func([] { release_thread_resources(); });
++      }
++      return *thread_pool;
++    }
++
++    void release_thread_pool() {
++      delete thread_pool;
++      thread_pool = nullptr;
+     }
+ 
+ #endif
+diff --git a/src/thread_pool.cc b/src/thread_pool.cc
+index d0aad77..12cef9b 100644
+--- a/src/thread_pool.cc
++++ b/src/thread_pool.cc
+@@ -4,6 +4,10 @@
+ 
+ namespace ctranslate2 {
+ 
++  namespace cpu {
++    void release_thread_resources();  // cpu/backend.cc
++  }
++
+   Job::~Job() {
+     if (_counter)
+       *_counter -= 1;
+@@ -120,6 +124,7 @@ namespace ctranslate2 {
+     }
+ 
+     finalize();
++    cpu::release_thread_resources();  // (not left to thread_local destructors: see cpu/parallel.cc)
+     local_worker = nullptr;
+   }
+ 
